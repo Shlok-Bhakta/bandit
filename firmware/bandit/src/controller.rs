@@ -84,6 +84,9 @@ const FLICK_DOMINANCE: f64 = 1.8;
 /// flick starts as a fast turn, whose first degrees made a volume step before the flick was seen
 /// (switching devices nudged the volume, which also unmutes a Mac). A flick meanwhile drops them.
 const DIAL_SETTLE: f64 = 0.25;
+/// A light tick on the band for each dial step that did something, so the dial feels like a knob
+/// with detents (its shortest pulse, gently).
+const DIAL_TICK: bandit_profiles::Pulse = bandit_profiles::Pulse { at_ms: 0, ms: 20, strength: 35 };
 /// Below this the wrist is still again and the next flick may come (°/s).
 const FLICK_REARM: f64 = 60.0;
 /// A turn back the other way this soon after a flick is the hand returning, not a flick.
@@ -167,6 +170,10 @@ pub struct Controller<'a> {
     /// When a ringing call buzzes next.
     next_ring: f64,
     pub gestures: usize,
+    /// Orientation samples, for the streaming report.
+    pub orientations: usize,
+    /// The motion field `power fields` last set on the session.
+    motion_field: u32,
     /// The detail of the battery answer being handled (band-core keeps it beside the event).
     pub battery_detail: Option<band_core::events::BatteryDetail>,
     pub motion: usize,
@@ -243,7 +250,7 @@ impl<'a> Controller<'a> {
         remote.take_switched();
         Self {
             remote, router: GestureRouter::default(), knob: VolumeKnob::new(), haptics: Default::default(), alerts_until: f64::NEG_INFINITY, next_ring: f64::NEG_INFINITY,
-            gestures: 0, battery_detail: None, motion: 0, hold: None, last_writing_request: f64::NEG_INFINITY, talking: None, voice: None, taps: Taps::default(), taps_for: remote.generation(),
+            gestures: 0, orientations: 0, motion_field: 0, battery_detail: None, motion: 0, hold: None, last_writing_request: f64::NEG_INFINITY, talking: None, voice: None, taps: Taps::default(), taps_for: remote.generation(),
             menu: None, menu_closed: f64::NEG_INFINITY, quiet_off: false,
             hold_seen: f64::NEG_INFINITY, pointer: Pointer::default(), up: None,
             write_awake_until: f64::NEG_INFINITY, was_typing: false, burst: None, pointer_warm_until: f64::NEG_INFINITY, pointing: None, click_until: f64::NEG_INFINITY, arm_dial: false,
@@ -581,7 +588,10 @@ impl<'a> Controller<'a> {
                     }, now),
                 }
             }
-            Event::Orientation(q) => self.up = Some(up_in_band(q)),
+            Event::Orientation(q) => {
+                self.orientations += 1;
+                self.up = Some(up_in_band(q));
+            }
             Event::Motion { timestamp_us, gyro } => {
                 self.motion += 1;
                 let flicks = active.as_ref().is_some_and(|a| a.profile().flicks(a.kind.host_kind()));
@@ -634,6 +644,15 @@ impl<'a> Controller<'a> {
     /// Handwriting on or off as the mode asks, what it wrote typed, queued haptics. Returns bytes
     /// for the band.
     pub fn poll(&mut self, session: &mut BandSession, now: f64) -> Vec<u8> {
+        let field = control::MOTION_FIELD.load(std::sync::atomic::Ordering::Relaxed);
+        if field != self.motion_field && session.streams_enabled() {
+            self.motion_field = field;
+            match session.set_motion_fields((field != 0).then_some(field)) {
+                Ok(bytes) if !bytes.is_empty() => return bytes,
+                Ok(_) => {}
+                Err(error) => warn!("motion fields: {error}"),
+            }
+        }
         if let Some((steps, since)) = self.dial_pending {
             if now - since >= DIAL_SETTLE {
                 self.dial_pending = None;
@@ -889,7 +908,9 @@ impl Controller<'_> {
         if steps == 0 { return; }
         self.pinch_use = PinchUse::Dial;
         let gesture = if steps > 0 { Gesture::DialCw } else { Gesture::DialCcw };
+        let bound = self.active().is_some_and(|a| a.action(gesture).is_some());
         for _ in 0..steps.unsigned_abs() { self.gesture(gesture, now); }
+        if bound { self.play(now, &[DIAL_TICK]); }
     }
 }
 

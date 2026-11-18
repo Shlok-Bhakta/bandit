@@ -283,6 +283,9 @@ pub struct BandSession {
     /// bandit: the caller turns motion on and off ([`Self::set_motion`]), so a
     /// subscription answer may predate the latest change: only the gesture flag is checked.
     motion_managed: bool,
+    /// bandit: which of `MOTION_FIELDS` motion on asks for (None: both), an experiment
+    /// ([`Self::set_motion_fields`]).
+    motion_fields: Option<u32>,
     /// bandit: `HANDWRITING_OFF_FIELDS` as the band's config read reported them
     /// (absent: 0), to restore when handwriting stops. None before the config read.
     standby_config: Option<Vec<(u32, u64)>>,
@@ -387,6 +390,7 @@ impl BandSession {
             ota_quiet: false,
             motion_off: false,
             motion_managed: false,
+            motion_fields: None,
             standby_config: None,
             battery_detail: None,
             band_handwriting: None,
@@ -421,6 +425,16 @@ impl BandSession {
         }
         self.motion_off = !on;
         if !self.streams_enabled || self.stopping {
+            return Ok(Vec::new());
+        }
+        self.stream_request(3, Some(true))
+    }
+
+    /// bandit: motion on asks only for this one of `MOTION_FIELDS` (6 or 8), or both (None):
+    /// to see what each streams and costs. The bytes to write, if motion is on now.
+    pub fn set_motion_fields(&mut self, field: Option<u32>) -> Result<Vec<u8>> {
+        self.motion_fields = field.filter(|field| MOTION_FIELDS.contains(field));
+        if self.motion_off || !self.streams_enabled || self.stopping {
             return Ok(Vec::new());
         }
         self.stream_request(3, Some(true))
@@ -1621,7 +1635,11 @@ impl BandSession {
         let control: Vec<u8> = match enabled {
             Some(on) => selected
                 .iter()
-                .flat_map(|&field| field_int(field, u64::from(on && !(quiet && MOTION_FIELDS.contains(&field)))))
+                .flat_map(|&field| {
+                    let motion = MOTION_FIELDS.contains(&field);
+                    let picked = self.motion_fields.is_none_or(|only| only == field);
+                    field_int(field, u64::from(on && !(motion && (quiet || !picked))))
+                })
                 // The model's raw output (field 4), only while the band writes.
                 // bandit: with 22 and 23, which the model output needs (kinesis, rokid-lumen).
                 .chain(inference.map_or_else(Vec::new, |write| {

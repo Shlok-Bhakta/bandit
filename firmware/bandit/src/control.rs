@@ -1,7 +1,7 @@
 //! The private control service for the Bandit app (CONTROL.md): status, text commands,
 //! the log, and firmware updates. Every characteristic needs an encrypted (bonded) link.
 
-use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -88,6 +88,8 @@ fn uptime_seconds() -> u32 { (unsafe { esp_idf_svc::sys::esp_timer_get_time() } 
 
 /// Whether the gesture lab is on (`lab on`): full gesture messages and flick peaks in the log.
 pub fn lab_on() -> bool { uptime_seconds() < LAB_UNTIL.load(Ordering::Relaxed) }
+/// The experiment's choice of motion stream (`power fields 6|8|all`): 0 both, else that field.
+pub static MOTION_FIELD: AtomicU32 = AtomicU32::new(0);
 pub static FORCE_WRITING: AtomicBool = AtomicBool::new(false);
 
 // ---- the band, as the status reports it ----
@@ -585,6 +587,11 @@ pub fn run(remote: &Remote, line: &str, from: Option<u16>) {
             let seconds = rest["sample".len()..].trim().parse::<u32>().unwrap_or(120).clamp(5, 600);
             BATTERY_EVERY.store(seconds, Ordering::Relaxed);
             info!("POWER: battery read every {seconds} s");
+        }
+        "power" if rest.starts_with("fields") => {
+            let field = rest["fields".len()..].trim().parse::<u32>().unwrap_or(0);
+            MOTION_FIELD.store(field, Ordering::Relaxed);
+            info!("POWER: motion asks for {}", if field == 0 { "both fields".to_string() } else { format!("field {field} only") });
         }
         "power" => {
             let flag = match rest.split_whitespace().next() { Some("motion") => &FORCE_MOTION, Some("writing") => &FORCE_WRITING, _ => {

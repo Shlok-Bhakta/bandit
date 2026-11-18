@@ -687,8 +687,8 @@ async fn stream_session(channel: &coc::Channel, identity: &EnrollmentIdentity, r
                 info!("memory: stack unused {}", memory::stacks());
             }
             reports += 1;
-            info!("streaming: {} packets ({sdus} SDUs, {bytes} B, at most {} events from one of {} B, {} B waiting, {} ms a round, busy {} ms), {} gyro, {} gestures, motion {}, writing {}, hand {:?}, link {}",
-                  session.authenticated_packets(), burst.0, burst.1, channel.take_peak(), slowest.as_millis(), busy.as_millis(), controller.motion, controller.gestures,
+            info!("streaming: {} packets ({sdus} SDUs, {bytes} B, at most {} events from one of {} B, {} B waiting, {} ms a round, busy {} ms), {} gyro, {} orientation, {} gestures, motion {}, writing {}, hand {:?}, link {}",
+                  session.authenticated_packets(), burst.0, burst.1, channel.take_peak(), slowest.as_millis(), busy.as_millis(), controller.motion, controller.orientations, controller.gestures,
                   if session.motion_on() { "on" } else { "off" }, if session.band_writing() { "on" } else { "off" }, session.hand(),
                   link_params(conn_handle));
             burst = (0, 0);
