@@ -1,0 +1,10 @@
+[package]
+name = "swipe"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Gesture typing for the band: decode a word from a wrist trace drawn over an imaginary QWERTY keyboard"
+
+# The accuracy tests decode a thousand traces against the whole lexicon: unoptimised that is minutes.
+[profile.test]
+opt-level = 3
