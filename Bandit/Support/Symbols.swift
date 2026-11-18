@@ -87,6 +87,7 @@ extension ProfileGesture {
         case .dial: Theme.warn
         case .flick: Theme.mint
         case .band: Theme.violet
+        case .palm: Theme.warn
         }
     }
 }
