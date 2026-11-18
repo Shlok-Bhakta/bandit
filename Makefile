@@ -33,6 +33,7 @@ test-swift:
 test-rust:
 	cd firmware/band-core && CARGO_TARGET_DIR=$(HOST_TARGET) $(CARGO_HOST) test -q
 	cd firmware/bandit-profiles && CARGO_TARGET_DIR=$(HOST_TARGET) $(CARGO_HOST) test -q
+	cd firmware/swipe && CARGO_TARGET_DIR=$(HOST_TARGET) $(CARGO_HOST) test -q
 	cd firmware/dongle-pack && CARGO_TARGET_DIR=$(HOST_TARGET) $(CARGO_HOST) build -q
 
 project:
