@@ -34,3 +34,6 @@ point-on-tap.json	profiles[0].gestures.index.tap
 reserved-id.json	profiles[0].id
 everywhere-gesture.json	everywhere.wave
 menu-point.json	menu.p
+palm-dial.json	profiles[0].gestures.palmUp.dial.cw
+hold-on-palm-tap.json	profiles[0].gestures.palmUp.index.tap
+swipe-on-tap.json	profiles[0].gestures.index.tap

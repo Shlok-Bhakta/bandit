@@ -274,3 +274,22 @@ fn sets_saved_before_the_rename_still_read() {
     let set = ProfileSet::parse(r#"{"format":"np-profiles","version":1,"profiles":[{"id":"a","name":"A"}]}"#).unwrap();
     assert_eq!(set.profiles[0].id, "a");
 }
+
+#[test]
+fn palm_gestures() {
+    let up_tap = Gesture::from_name("palmUp.index.tap").unwrap();
+    assert_eq!(up_tap, Gesture::IndexTap.with_palm(Facing::Up).unwrap());
+    assert_eq!(up_tap.name(), "palmUp.index.tap");
+    assert_eq!(up_tap.plain(), Gesture::IndexTap);
+    assert_eq!(Gesture::from_name("palmSide.middle.hold").unwrap().plain(), Gesture::MiddleHold);
+    // The dial and flicks turn the wrist: no palm way.
+    assert!(Gesture::from_name("palmUp.dial.cw").is_none() && Gesture::from_name("palmUp.flick.up").is_none());
+    assert!(Gesture::from_name("palmBack.index.tap").is_none());
+    let set = ProfileSet::parse(r#"{"format": "bandit-profiles", "version": 1, "profiles": [
+        {"id": "a", "name": "A", "gestures": {"index.tap": "media:playPause", "palmUp.index.doubleTap": "media:next", "palmDown.middle.hold": "hold:alt+space"}}]}"#).unwrap();
+    let profile = &set.profiles[0];
+    assert!(profile.palms(HostKind::Mac));
+    // A palm-up double tap makes a single tap wait for the second.
+    assert_eq!(profile.max_taps(Finger::Index, HostKind::Mac), 2);
+    assert_eq!(profile.action(Gesture::from_name("palmUp.index.doubleTap").unwrap(), HostKind::Mac), Some(&Action::Media(Media::Next)));
+}

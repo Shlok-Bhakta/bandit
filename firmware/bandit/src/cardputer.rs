@@ -104,6 +104,7 @@ fn action_name(action: &bandit_profiles::Action) -> String {
         Do::Buzz(_) => "Buzz".into(),
         Do::Apps(forward) => if *forward { "App switcher" } else { "App switcher back" }.into(),
         Do::Point => "Air mouse".into(),
+        Do::Swipe => "Swipe typing (experimental build)".into(),
     }
 }
 
