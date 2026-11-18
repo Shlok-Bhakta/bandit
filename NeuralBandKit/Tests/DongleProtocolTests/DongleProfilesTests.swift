@@ -387,7 +387,10 @@ enum ProfileVectors {
     @Test func catalogCoversEveryBandEvent() throws {
         #expect(ProfileGesture.named.count == 18)
         #expect(ProfileGesture.band.count == 120)
-        #expect(Set(ProfileGesture.allCases).count == 138)
+        #expect(ProfileGesture.palm.count == 36)
+        #expect(Set(ProfileGesture.allCases).count == 174)
+        #expect(ProfileGesture(rawValue: "palmUp.index.tap")?.plain == .indexTap)
+        #expect(ProfileGesture(rawValue: "palmUp.dial.cw") == nil)
         for gesture in ProfileGesture.allCases {
             #expect(ProfileGesture(rawValue: gesture.rawValue) == gesture)
             var set = GestureProfileSet(profiles: [GestureProfile(id: "a", name: "A")])

@@ -88,6 +88,56 @@ fn uptime_seconds() -> u32 { (unsafe { esp_idf_svc::sys::esp_timer_get_time() } 
 
 /// Whether the gesture lab is on (`lab on`): full gesture messages and flick peaks in the log.
 pub fn lab_on() -> bool { uptime_seconds() < LAB_UNTIL.load(Ordering::Relaxed) }
+/// Palm direction (`palmUp.index.tap`): the roll the band reported last and when (uptime, s), and
+/// the rolls of palm down and palm up on this wrist, recorded by `palm down` / `palm up` (or the
+/// Cardputer's P) and kept in NVS. Until then, the owner's right wrist's.
+pub struct Palm { pub roll: Option<(f64, f64)>, pub down: f64, pub up: f64 }
+
+static PALM: std::sync::Mutex<Palm> = std::sync::Mutex::new(Palm {
+    roll: None, down: band_core::controls::palm::RIGHT_PALM_DOWN_ROLL, up: band_core::controls::palm::RIGHT_PALM_UP_ROLL,
+});
+static PALM_NVS: std::sync::Mutex<Option<esp_idf_svc::nvs::EspNvs<esp_idf_svc::nvs::NvsDefault>>> = std::sync::Mutex::new(None);
+/// A roll older than this (s) is no use for a calibration.
+const PALM_FRESH: f64 = 1.0;
+/// While calibrating: wrist motion on, so the roll is there to record.
+pub static PALM_CALIBRATING: AtomicBool = AtomicBool::new(false);
+
+pub fn palm() -> std::sync::MutexGuard<'static, Palm> { PALM.lock().unwrap() }
+pub fn set_palm_roll(roll: f64) { PALM.lock().unwrap().roll = Some((roll, uptime())); }
+/// Seconds since boot, finely.
+pub fn uptime() -> f64 { (unsafe { esp_idf_svc::sys::esp_timer_get_time() }) as f64 / 1e6 }
+
+/// Loads the calibration (namespace `palm`, apart from the owner's) and keeps the handle to save it.
+pub fn palm_init(nvs: esp_idf_svc::nvs::EspNvs<esp_idf_svc::nvs::NvsDefault>) {
+    let mut bytes = [0u8; 16];
+    if let Ok(Some(saved)) = nvs.get_blob("calibration", &mut bytes) {
+        if saved.len() == 16 {
+            let mut palm = PALM.lock().unwrap();
+            palm.down = f64::from_le_bytes(saved[..8].try_into().unwrap());
+            palm.up = f64::from_le_bytes(saved[8..].try_into().unwrap());
+            info!("PALM: calibrated: down {:.0}°, up {:.0}°", palm.down, palm.up);
+        }
+    }
+    *PALM_NVS.lock().unwrap() = Some(nvs);
+}
+
+/// Records the roll now as palm down (or up) and saves both: what happened, for a log or a toast.
+pub fn calibrate_palm(up: bool) -> String {
+    let now = uptime();
+    let mut palm = PALM.lock().unwrap();
+    let Some((roll, _)) = palm.roll.filter(|(_, at)| now - at <= PALM_FRESH) else {
+        return "no wrist motion from the band: is it on the wrist, off its charger?".into();
+    };
+    if up { palm.up = roll; } else { palm.down = roll; }
+    let bytes = [palm.down.to_le_bytes(), palm.up.to_le_bytes()].concat();
+    let saved = PALM_NVS.lock().unwrap().as_mut().map(|nvs| nvs.set_blob("calibration", &bytes));
+    let what = format!("palm {} at {roll:.0}° (down {:.0}°, up {:.0}°)", if up { "up" } else { "down" }, palm.down, palm.up);
+    match saved {
+        Some(Ok(())) => what,
+        _ => format!("{what}, not saved"),
+    }
+}
+
 /// The experiment's choice of motion stream (`power fields 6|8|all`): 0 both, else that field.
 pub static MOTION_FIELD: AtomicU32 = AtomicU32::new(0);
 pub static FORCE_WRITING: AtomicBool = AtomicBool::new(false);
@@ -587,6 +637,19 @@ pub fn run(remote: &Remote, line: &str, from: Option<u16>) {
             let seconds = rest["sample".len()..].trim().parse::<u32>().unwrap_or(120).clamp(5, 600);
             BATTERY_EVERY.store(seconds, Ordering::Relaxed);
             info!("POWER: battery read every {seconds} s");
+        }
+        "palm" => {
+            match rest {
+                "down" | "up" => info!("PALM: {}", calibrate_palm(rest == "up")),
+                "calibrate on" | "calibrate off" => {
+                    PALM_CALIBRATING.store(rest == "calibrate on", Ordering::Relaxed);
+                    info!("PALM: wrist motion {} for calibrating", if rest == "calibrate on" { "on" } else { "back to normal" });
+                }
+                _ => {
+                    let palm = palm();
+                    info!("PALM: down {:.0}°, up {:.0}°, roll now {:?} (palm calibrate on|off, palm down|up)", palm.down, palm.up, palm.roll.map(|(roll, _)| roll.round()));
+                }
+            }
         }
         "power" if rest.starts_with("fields") => {
             let field = rest["fields".len()..].trim().parse::<u32>().unwrap_or(0);

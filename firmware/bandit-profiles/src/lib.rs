@@ -113,6 +113,19 @@ impl BandEvent {
     }
 }
 
+/// Which way the palm faces, for a gesture that means something else palm up (`palmUp.index.tap`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Facing { Down, Side, Up }
+
+impl Facing {
+    pub const ALL: [Facing; 3] = [Facing::Down, Facing::Side, Facing::Up];
+
+    /// The prefix in gesture names.
+    pub fn key(self) -> &'static str {
+        match self { Facing::Down => "palmDown", Facing::Side => "palmSide", Facing::Up => "palmUp" }
+    }
+}
+
 /// Everything a profile can bind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Gesture {
@@ -129,6 +142,9 @@ pub enum Gesture {
     FlickUp, FlickDown, FlickLeft, FlickRight,
     /// What the band itself said, as it said it (`band.index.click`).
     Band(BandEvent),
+    /// A tap, a hold or a swipe with the palm facing one way (`palmUp.index.tap`): it wins over the
+    /// plain gesture while the palm faces so. The gesture is `Gesture::PALM`'s, by index.
+    Palm(Facing, u8),
 }
 
 impl Gesture {
@@ -141,8 +157,27 @@ impl Gesture {
         Gesture::FlickUp, Gesture::FlickDown, Gesture::FlickLeft, Gesture::FlickRight,
     ];
 
+    /// The gestures that can have a palm way (`Palm`): not the dial or flicks, which turn the
+    /// wrist the palm's way is read from.
+    pub const PALM: [Gesture; 12] = [
+        Gesture::IndexTap, Gesture::IndexDoubleTap, Gesture::IndexTripleTap, Gesture::IndexHold,
+        Gesture::MiddleTap, Gesture::MiddleDoubleTap, Gesture::MiddleTripleTap, Gesture::MiddleHold,
+        Gesture::SwipeUp, Gesture::SwipeDown, Gesture::SwipeLeft, Gesture::SwipeRight,
+    ];
+
+    /// This gesture with the palm facing so, if it can have a palm way.
+    pub fn with_palm(self, facing: Facing) -> Option<Gesture> {
+        Gesture::PALM.iter().position(|g| *g == self).map(|index| Gesture::Palm(facing, index as u8))
+    }
+
+    /// The gesture without its palm way.
+    pub fn plain(self) -> Gesture {
+        match self { Gesture::Palm(_, index) => Gesture::PALM[usize::from(index)], other => other }
+    }
+
     pub fn name(self) -> String {
         match self {
+            Gesture::Palm(facing, _) => format!("{}.{}", facing.key(), self.plain().fixed_name()),
             Gesture::Band(band) => match band.finger_name() {
                 Some(finger) => format!("band.{finger}.{}", band.event_name()),
                 None => format!("band.{}", band.event_name()),
@@ -163,6 +198,7 @@ impl Gesture {
             Gesture::FlickUp => "flick.up", Gesture::FlickDown => "flick.down",
             Gesture::FlickLeft => "flick.left", Gesture::FlickRight => "flick.right",
             Gesture::Band(_) => "band",
+            Gesture::Palm(..) => "palm",
         }
     }
 
@@ -174,6 +210,9 @@ impl Gesture {
             };
             let event = BAND_EVENTS.iter().position(|e| *e == event)? as u8;
             return Some(Gesture::Band(BandEvent { finger, event }));
+        }
+        if let Some((facing, rest)) = name.split_once('.').and_then(|(key, rest)| Some((Facing::ALL.into_iter().find(|f| f.key() == key)?, rest))) {
+            return Gesture::PALM.into_iter().find(|g| g.fixed_name() == rest)?.with_palm(facing);
         }
         Gesture::ALL.into_iter().find(|g| g.fixed_name() == name)
     }
@@ -191,7 +230,7 @@ impl Gesture {
     }
 
     fn tap_count(self) -> Option<(Finger, u8)> {
-        Some(match self {
+        Some(match self.plain() {
             Gesture::IndexTap => (Finger::Index, 1), Gesture::IndexDoubleTap => (Finger::Index, 2),
             Gesture::IndexTripleTap => (Finger::Index, 3), Gesture::MiddleTap => (Finger::Middle, 1),
             Gesture::MiddleDoubleTap => (Finger::Middle, 2), Gesture::MiddleTripleTap => (Finger::Middle, 3),
@@ -473,6 +512,11 @@ impl Profile {
             .filter_map(|gesture| gesture.tap_count().filter(|(f, _)| *f == finger).map(|(_, n)| (n, *gesture)))
             .filter(|(_, gesture)| self.action(*gesture, kind).is_some())
             .map(|(n, _)| n).max().unwrap_or(0)
+    }
+
+    /// Whether a palm way is bound here (`palmUp.index.tap`): the band's orientation is needed.
+    pub fn palms(&self, kind: HostKind) -> bool {
+        self.gestures.keys().chain(self.everywhere.keys()).any(|g| matches!(g, Gesture::Palm(..)) && self.action(*g, kind).is_some())
     }
 
     /// Whether a pinch hold needs wrist motion here (the pointer, a bound dial or flicks).
@@ -766,7 +810,7 @@ fn parse_gestures(raw: &BTreeMap<String, Value>, names: &Names, path: &str) -> R
     for (name, value) in raw {
         let path = format!("{path}.{name}");
         let gesture = Gesture::from_name(name).ok_or_else(|| Error::new(&path, format!(
-            "unknown gesture (one of {}, or band.<event> / band.<finger>.<event>)", Gesture::ALL.map(Gesture::name).join(", "))))?;
+            "unknown gesture (one of {}, or band.<event> / band.<finger>.<event>, or palmUp. / palmDown. / palmSide. before a tap, hold or swipe)", Gesture::ALL.map(Gesture::name).join(", "))))?;
         gestures.insert(gesture, parse_binding(value, gesture, names, &path)?);
     }
     Ok(gestures)
@@ -776,10 +820,10 @@ fn parse_binding(value: &Value, gesture: Gesture, names: &Names, path: &str) -> 
     let action = |text: &Value, path: &str| -> Result<Action, Error> {
         let text = text.as_str().ok_or_else(|| Error::new(path, "an action is a string, like \"media:playPause\""))?;
         let action = parse_action_in(text, names, path)?;
-        if matches!(action, Action::Hold(_)) && gesture != Gesture::MiddleHold {
+        if matches!(action, Action::Hold(_)) && gesture.plain() != Gesture::MiddleHold {
             return Err(Error::new(path, "hold: only works on middle.hold (it's released with the finger)"));
         }
-        if matches!(action, Action::Point) && gesture != Gesture::MiddleHold {
+        if matches!(action, Action::Point) && gesture.plain() != Gesture::MiddleHold {
             return Err(Error::new(path, "mouse:point only works on middle.hold (the pointer moves while it's held)"));
         }
         Ok(action)

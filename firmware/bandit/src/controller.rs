@@ -87,6 +87,8 @@ const DIAL_SETTLE: f64 = 0.25;
 /// A light tick on the band for each dial step that did something, so the dial feels like a knob
 /// with detents (its shortest pulse, gently).
 const DIAL_TICK: bandit_profiles::Pulse = bandit_profiles::Pulse { at_ms: 0, ms: 20, strength: 35 };
+/// The band's orientation is this old at most (s) for a gesture's palm way.
+const PALM_FRESH: f64 = 1.0;
 /// Below this the wrist is still again and the next flick may come (°/s).
 const FLICK_REARM: f64 = 60.0;
 /// A turn back the other way this soon after a flick is the hand returning, not a flick.
@@ -172,6 +174,10 @@ pub struct Controller<'a> {
     pub gestures: usize,
     /// Orientation samples, for the streaming report.
     pub orientations: usize,
+    /// When the band's orientation (`up`) last came.
+    up_at: f64,
+    /// The palm's way last time it was read (its hysteresis starts from there).
+    facing: band_core::controls::palm::Palm,
     /// The motion field `power fields` last set on the session.
     motion_field: u32,
     /// The detail of the battery answer being handled (band-core keeps it beside the event).
@@ -250,7 +256,7 @@ impl<'a> Controller<'a> {
         remote.take_switched();
         Self {
             remote, router: GestureRouter::default(), knob: VolumeKnob::new(), haptics: Default::default(), alerts_until: f64::NEG_INFINITY, next_ring: f64::NEG_INFINITY,
-            gestures: 0, orientations: 0, motion_field: 0, battery_detail: None, motion: 0, hold: None, last_writing_request: f64::NEG_INFINITY, talking: None, voice: None, taps: Taps::default(), taps_for: remote.generation(),
+            gestures: 0, orientations: 0, up_at: f64::NEG_INFINITY, facing: band_core::controls::palm::Palm::Down, motion_field: 0, battery_detail: None, motion: 0, hold: None, last_writing_request: f64::NEG_INFINITY, talking: None, voice: None, taps: Taps::default(), taps_for: remote.generation(),
             menu: None, menu_closed: f64::NEG_INFINITY, quiet_off: false,
             hold_seen: f64::NEG_INFINITY, pointer: Pointer::default(), up: None,
             write_awake_until: f64::NEG_INFINITY, was_typing: false, burst: None, pointer_warm_until: f64::NEG_INFINITY, pointing: None, click_until: f64::NEG_INFINITY, arm_dial: false,
@@ -426,6 +432,7 @@ impl<'a> Controller<'a> {
     /// A gesture of the active profile, if it binds one.
     fn gesture(&mut self, gesture: Gesture, now: f64) {
         let Some(active) = self.active() else { return };
+        let gesture = self.palmed(gesture, &active, now);
         let Some(action) = active.action(gesture).cloned() else { return };
         info!("GESTURE: {} in {}: {action:?}", gesture.name(), active.profile().id);
         crate::cardputer::gesture(&gesture.name(), &action);
@@ -555,9 +562,10 @@ impl<'a> Controller<'a> {
                     // The pinch: the dial, the pointer or index.hold (above).
                     Recognized::Tap(Tap::IndexHold) => {}
                     Recognized::Tap(Tap::MiddleHold) => {
-                        let Some(action) = active.action(Gesture::MiddleHold).cloned() else { return };
+                        let held = self.palmed(Gesture::MiddleHold, &active, now);
+                        let Some(action) = active.action(held).cloned() else { return };
                         // A buzz: it started (speak now, for voice and push-to-talk).
-                        match active.profile().buzz(Gesture::MiddleHold, active.kind.host_kind()).cloned() {
+                        match active.profile().buzz(held, active.kind.host_kind()).cloned() {
                             Some(pattern) => self.play(now, &pattern),
                             None => self.feedback(now, Feedback::HoldStart),
                         }
@@ -579,7 +587,7 @@ impl<'a> Controller<'a> {
                                 self.pointer.carry = [0.0; 2];
                                 self.pointer_warm_until = now + POINTER_WARM;
                             }
-                            action => { info!("GESTURE: middle.hold: {action:?}"); self.perform(&action, Gesture::MiddleHold, &active.set, now); }
+                            action => { info!("GESTURE: {}: {action:?}", held.name()); self.perform(&action, held, &active.set, now); }
                         }
                     }
                     Recognized::Swipe(swipe) => self.gesture(match swipe {
@@ -590,7 +598,11 @@ impl<'a> Controller<'a> {
             }
             Event::Orientation(q) => {
                 self.orientations += 1;
-                self.up = Some(up_in_band(q));
+                let up = up_in_band(q);
+                self.up = Some(up);
+                self.up_at = now;
+                let roll = roll_or(up, f64::NAN);
+                if roll.is_finite() { control::set_palm_roll(roll); }
             }
             Event::Motion { timestamp_us, gyro } => {
                 self.motion += 1;
@@ -706,7 +718,10 @@ impl<'a> Controller<'a> {
         let pinching = self.hold.is_some() && now - self.hold_seen < HOLD_LOST || self.pinch_down.is_some_and(|at| now - at < HOLD_LOST)
             || self.pointing.is_some_and(|at| now - at < POINT_MAX);
         // The gesture lab shows every pinch's swings, flicks bound or not.
-        let want_motion = ((uses_motion || control::lab_on() || self.pointing.is_some()) && (warm || pinching) && self.menu.is_none())
+        // A profile with palm ways reads the palm at every gesture: the band's orientation all along.
+        let palms = active.as_ref().is_some_and(|a| a.profile().palms(a.kind.host_kind()))
+            || control::PALM_CALIBRATING.load(std::sync::atomic::Ordering::Relaxed);
+        let want_motion = ((uses_motion || control::lab_on() || self.pointing.is_some()) && (warm || pinching) && self.menu.is_none()) || palms
             || control::FORCE_MOTION.load(std::sync::atomic::Ordering::Relaxed);
         // Motion was off when the pinch began, so band-core's dial wouldn't arm by itself.
         if std::mem::take(&mut self.arm_dial) && want_motion { session.arm_dial(now); }
@@ -903,6 +918,30 @@ impl Controller<'_> {
 }
 
 impl Controller<'_> {
+    /// The palm's way now (`PALM_FRESH`), from the band's roll against this wrist's calibration.
+    fn facing(&mut self, now: f64) -> Option<(bandit_profiles::Facing, f64)> {
+        use band_core::controls::palm::{Palm, PalmCalibration};
+        let up = self.up.filter(|_| now - self.up_at <= PALM_FRESH)?;
+        let roll = roll_or(up, f64::NAN);
+        if !roll.is_finite() { return None; }
+        let (down_roll, up_roll) = { let palm = control::palm(); (palm.down, palm.up) };
+        self.facing = PalmCalibration { down_roll, up_roll }.position(roll, self.facing);
+        let facing = match self.facing { Palm::Down => bandit_profiles::Facing::Down, Palm::Side => bandit_profiles::Facing::Side, Palm::Up => bandit_profiles::Facing::Up };
+        Some((facing, roll))
+    }
+
+    /// The gesture with the palm's way, when the profile binds that (`palmUp.index.tap`), else as is.
+    fn palmed(&mut self, gesture: Gesture, active: &Active, now: f64) -> Gesture {
+        if !active.profile().palms(active.kind.host_kind()) || gesture.with_palm(bandit_profiles::Facing::Up).is_none() { return gesture; }
+        let Some((facing, roll)) = self.facing(now) else {
+            info!("PALM: {}: no orientation from the band, the plain gesture", gesture.name());
+            return gesture;
+        };
+        let palmed = gesture.with_palm(facing).filter(|g| active.action(*g).is_some());
+        info!("PALM: {} at {roll:.0}° is {}{}", gesture.name(), facing.key(), if palmed.is_some() { "" } else { " (unbound: the plain gesture)" });
+        palmed.unwrap_or(gesture)
+    }
+
     /// Dial steps (+ clockwise) as dial.cw or dial.ccw: the pinch is the dial's from now on.
     fn dial(&mut self, steps: i32, now: f64) {
         if steps == 0 { return; }

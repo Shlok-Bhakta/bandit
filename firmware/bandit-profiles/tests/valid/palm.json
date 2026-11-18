@@ -1,0 +1,17 @@
+{
+  "format": "bandit-profiles",
+  "version": 1,
+  "name": "Palm up and down",
+  "profiles": [
+    {
+      "id": "desk",
+      "name": "Desk",
+      "gestures": {
+        "index.doubleTap": "media:playPause",
+        "palmUp.index.doubleTap": "media:next",
+        "palmDown.middle.hold": "hold:alt+space",
+        "palmSide.swipe.left": "key:cmd+["
+      }
+    }
+  ]
+}

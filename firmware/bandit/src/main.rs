@@ -723,6 +723,7 @@ fn main() -> anyhow::Result<()> {
     mark("Bluetooth");
     profiles::load(&nvs);
     mark("profiles");
+    control::palm_init(EspNvs::new(partition.clone(), "palm", true)?);
     let remote = Remote::new(EspNvs::new(partition.clone(), "np", true)?, band_address)?;
     mark("HID");
     let control = control::Control::new(&remote);

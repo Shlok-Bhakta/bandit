@@ -5,10 +5,11 @@ import Foundation
 
 extension ProfileGesture {
     public enum Group: String, CaseIterable, Sendable {
-        case index = "Taps", middle = "Holds", swipe = "Swipes", dial = "Dial", flick = "Flicks", band = "Band events (experimental)"
+        case index = "Taps", middle = "Holds", swipe = "Swipes", dial = "Dial", flick = "Flicks", band = "Band events (experimental)", palm = "Palm up or down (experimental)"
     }
 
     public var group: Group {
+        if plain != self { return .palm }
         if rawValue.hasPrefix("band.") { return .band }
         if rawValue.hasPrefix("flick.") { return .flick }
         if rawValue.hasSuffix("hold") { return .middle }
@@ -18,7 +19,11 @@ extension ProfileGesture {
     }
 
     public var title: String {
-        switch self {
+        if plain != self {
+            let facing = rawValue.hasPrefix("palmUp.") ? "Palm up" : rawValue.hasPrefix("palmDown.") ? "Palm down" : "Palm sideways"
+            return "\(facing): \(plain.title.lowercased())"
+        }
+        return switch self {
         case .indexTap: "Index tap"
         case .indexDoubleTap: "Index double tap"
         case .indexTripleTap: "Index triple tap"
@@ -38,7 +43,8 @@ extension ProfileGesture {
     }
 
     public var detail: String {
-        switch self {
+        if plain != self { return "\(plain.detail) Only while the palm faces this way (the Cardputer's O teaches it your wrist); it wins over the plain gesture. Experimental firmware." }
+        return switch self {
         case .indexTap, .indexDoubleTap, .indexTripleTap: "Tap the index finger to the thumb. A single tap waits 0.4 s only if the double tap is bound too."
         case .middleTap, .middleDoubleTap, .middleTripleTap: "Tap the middle finger to the thumb."
         case .indexHold: "Pinch, hold a moment and let go without turning. Usually menu."
@@ -50,9 +56,9 @@ extension ProfileGesture {
     }
 
     /// `hold:` works here only.
-    public var allowsHold: Bool { self == .middleHold }
+    public var allowsHold: Bool { plain == .middleHold }
     /// `mouse:point` works here only.
-    public var allowsPoint: Bool { self == .middleHold }
+    public var allowsPoint: Bool { plain == .middleHold }
 }
 
 extension ProfileTarget {

@@ -145,8 +145,18 @@ public struct ProfileGesture: RawRepresentable, Hashable, CaseIterable, Sendable
     public static let band: [Self] = ([""] + bandFingers).flatMap { finger in
         bandEvents.map { Self("band." + (finger.isEmpty ? "" : finger + ".") + $0) }
     }
-    public static let allCases = named + band
-    public var requiresNewFirmware: Bool { rawValue.hasPrefix("flick.") || rawValue.hasPrefix("band.") }
+    /// A tap, hold or swipe with the palm facing one way (`palmUp.index.tap`) wins over the plain
+    /// gesture while the palm faces so (experimental firmware). Not the dial or flicks.
+    public static let palmFacings = ["palmDown", "palmSide", "palmUp"]
+    public static let palmable: [Self] = Array(named.prefix(12))
+    public static let palm: [Self] = palmFacings.flatMap { facing in palmable.map { Self(facing + "." + $0.rawValue) } }
+    public static let allCases = named + band + palm
+    /// The gesture without its palm way.
+    public var plain: Self {
+        guard let dot = rawValue.firstIndex(of: "."), Self.palmFacings.contains(String(rawValue[..<dot])) else { return self }
+        return Self(String(rawValue[rawValue.index(after: dot)...]))
+    }
+    public var requiresNewFirmware: Bool { rawValue.hasPrefix("flick.") || rawValue.hasPrefix("band.") || plain != self }
 }
 
 public enum MediaKey: String, CaseIterable, Sendable {
@@ -548,10 +558,10 @@ extension ProfileFormat {
         func action(_ value: JSONValue, _ path: String) throws -> ProfileAction {
             guard let text = value.string else { throw ProfileError(path, "an action is a string, like \"media:playPause\"") }
             let action = try parseAction(text, ids: ids, path: path, buzzes: buzzes)
-            if case .hold = action, gesture != .middleHold {
+            if case .hold = action, gesture.plain != .middleHold {
                 throw ProfileError(path, "hold: only works on middle.hold (it's released with the finger)")
             }
-            if case .point = action, gesture != .middleHold {
+            if case .point = action, gesture.plain != .middleHold {
                 throw ProfileError(path, "mouse:point only works on middle.hold (the pointer moves while it's held)")
             }
             return action

@@ -54,6 +54,9 @@ pub fn gesture(name: &str, action: &bandit_profiles::Action) {
 }
 
 fn gesture_name(name: &str) -> String {
+    for (key, words) in [("palmUp.", "Up"), ("palmDown.", "Down"), ("palmSide.", "Side")] {
+        if let Some(rest) = name.strip_prefix(key) { return format!("{words} {}", gesture_name(rest).to_lowercase()); }
+    }
     let words = match name {
         "index.doubleTap" => "Index double tap", "index.tripleTap" => "Index triple tap",
         "middle.doubleTap" => "Middle double tap", "middle.tripleTap" => "Middle triple tap",
@@ -138,7 +141,7 @@ fn gesture_rows(profile: &bandit_profiles::Profile, kind: bandit_profiles::HostK
     let mut rows = Vec::new();
     if profile.pointer { rows.push(("Pinch + move".to_string(), "Mouse pointer".to_string())); }
     if profile.typing { rows.push(("Write in the air".to_string(), "Typed".to_string())); }
-    let band = profile.gestures.keys().chain(profile.everywhere.keys()).filter(|g| matches!(g, Gesture::Band(_)));
+    let band = profile.gestures.keys().chain(profile.everywhere.keys()).filter(|g| matches!(g, Gesture::Band(_) | Gesture::Palm(..)));
     let mut seen = Vec::new();
     for gesture in Gesture::ALL.iter().chain(band) {
         if seen.contains(gesture) { continue; }
@@ -599,6 +602,8 @@ enum Screen {
     Signal,
     /// What the active profile's gestures do on the active device, a page at a time.
     Gestures(usize),
+    /// Teaching it this wrist's palm down (0), then palm up (1), for `palmUp.` gestures.
+    Palm(u8),
 }
 
 /// Gestures on a page of that screen.
@@ -647,6 +652,8 @@ struct View {
     gestures: Option<Vec<(String, String)>>,
     /// While the letter menu waits: (letter, what it does).
     menu: Option<Vec<(char, String)>>,
+    /// On the palm screen: the band's roll now (degrees), while it's fresh.
+    palm_roll: Option<i32>,
     /// An animation frame (the live dot breathing, the search dots), while one runs.
     tick: u32,
 }
@@ -718,8 +725,8 @@ impl<'d> Ui<'d> {
                 next_signal = Instant::now() + if watched { Duration::from_millis(500) } else { Duration::from_secs(2) };
                 self.sample_signal(watched);
             }
-            // The signal screen stays lit: it's carried around.
-            if !self.dark && self.touched.elapsed() >= SCREEN_ON && self.screen != Screen::Signal {
+            // The signal screen stays lit (it's carried around), and the palm one while it's taught.
+            if !self.dark && self.touched.elapsed() >= SCREEN_ON && !matches!(self.screen, Screen::Signal | Screen::Palm(_)) {
                 self.dark = true;
                 self.display.light(false);
             }
@@ -843,6 +850,8 @@ impl<'d> Ui<'d> {
             signal: (self.screen == Screen::Signal).then(|| self.signal.clone()),
             gestures: matches!(self.screen, Screen::Gestures(_)).then(|| active.as_ref()
                 .map(|(set, index, kind)| gesture_rows(&set.profiles[*index], kind.host_kind())).unwrap_or_default()),
+            palm_roll: matches!(self.screen, Screen::Palm(_)).then(|| control::palm().roll
+                .filter(|(_, at)| control::uptime() - at < 1.0).map(|(roll, _)| roll.round() as i32)).flatten(),
             menu: MENU_OPEN.load(Ordering::Relaxed).then(|| crate::profiles::current().menu.iter()
                 .map(|(letter, action)| (letter.to_ascii_uppercase(), action_name(action))).collect()),
             tick: if animating { (uptime.as_millis() / 500) as u32 } else { 0 },
@@ -861,6 +870,7 @@ impl<'d> Ui<'d> {
             Screen::Typing => self.type_key(press),
             Screen::Help | Screen::Signal => self.screen = Screen::Home,
             Screen::Gestures(page) => self.gestures_key(press, page),
+            Screen::Palm(step) => self.palm_key(press, step),
             Screen::Home => self.shortcut(press),
         }
     }
@@ -902,6 +912,10 @@ impl<'d> Ui<'d> {
             }
             'h' | '?' => self.screen = Screen::Help,
             'g' => self.screen = Screen::Gestures(0),
+            'o' => {
+                control::PALM_CALIBRATING.store(true, Ordering::Relaxed);
+                self.screen = Screen::Palm(0);
+            }
             's' => {
                 self.signal.lowest = None;
                 self.screen = Screen::Signal;
@@ -988,6 +1002,7 @@ impl<'d> Ui<'d> {
             Screen::Help => return self.help(view),
             Screen::Signal => return self.signal(view),
             Screen::Gestures(page) => return self.gestures(view, page),
+            Screen::Palm(step) => return self.palm(view, step),
             Screen::Typing => self.typing(view),
             Screen::Home => self.home(view),
         }
@@ -1114,10 +1129,11 @@ impl<'d> Ui<'d> {
             ("P", "release band", "B", "buzz band"),
             ("A", "pair computer", "I", "pair phone"),
             ("G", "gestures", "S", "signal"),
-            ("fn K", "keyboard mode", "esc", "end pairing"),
+            ("O", "palm up/down", "esc", "end pairing"),
+            ("fn K", "keyboard mode", "", ""),
         ];
         for (i, (k1, a1, k2, a2)) in rows.iter().enumerate() {
-            let y = 32 + i as i32 * 14;
+            let y = 30 + i as i32 * 13;
             f.text::<fonts::u8g2_font_helvB10_tr>(k1, 8, y, HorizontalAlignment::Left, ACCENT);
             f.text::<fonts::u8g2_font_helvR10_tr>(a1, 40, y, HorizontalAlignment::Left, TEXT);
             f.text::<fonts::u8g2_font_helvB10_tr>(k2, 132, y, HorizontalAlignment::Left, ACCENT);
@@ -1128,6 +1144,37 @@ impl<'d> Ui<'d> {
             None => "any key to close".to_string(),
         };
         f.text::<fonts::u8g2_font_helvR08_tr>(&footer, WIDTH as i32 / 2, 131, HorizontalAlignment::Center, DIM);
+    }
+
+    /// O records the palm's way the screen asks for; any other key stops.
+    fn palm_key(&mut self, press: Press, step: u8) {
+        if !press.key.eq_ignore_ascii_case(&'o') {
+            control::PALM_CALIBRATING.store(false, Ordering::Relaxed);
+            self.screen = Screen::Home;
+            return;
+        }
+        let result = control::calibrate_palm(step == 1);
+        info!("PALM: {result}");
+        if result.starts_with("no wrist motion") { return self.toast("No motion from the band yet"); }
+        if step == 0 {
+            self.screen = Screen::Palm(1);
+        } else {
+            control::PALM_CALIBRATING.store(false, Ordering::Relaxed);
+            self.screen = Screen::Home;
+            self.toast("Palm directions saved");
+        }
+    }
+
+    fn palm(&mut self, view: &View, step: u8) {
+        let f = &mut self.frame;
+        f.text::<fonts::u8g2_font_helvB08_tr>("PALM DIRECTION", 8, 32, HorizontalAlignment::Left, LIGHT);
+        let (way, then) = if step == 0 { ("Palm DOWN", "then press O") } else { ("Palm UP", "then press O to save") };
+        f.text::<fonts::u8g2_font_helvB10_tr>(way, 8, 56, HorizontalAlignment::Left, ACCENT);
+        f.text::<fonts::u8g2_font_helvR10_tr>("hold the wrist still,", 8, 74, HorizontalAlignment::Left, TEXT);
+        f.text::<fonts::u8g2_font_helvR10_tr>(then, 8, 90, HorizontalAlignment::Left, TEXT);
+        let roll = match view.palm_roll { Some(roll) => format!("band roll {roll} deg"), None => "waiting for the band's motion...".into() };
+        f.text::<fonts::u8g2_font_helvR10_tr>(&roll, 8, 112, HorizontalAlignment::Left, DIM);
+        f.text::<fonts::u8g2_font_helvR08_tr>("any other key cancels", WIDTH as i32 / 2, 133, HorizontalAlignment::Center, DIM);
     }
 
     /// The letter menu, over whatever screen is up: two columns of letters and what they run.

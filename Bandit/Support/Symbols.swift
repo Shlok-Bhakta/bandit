@@ -59,7 +59,8 @@ extension DongleStatus.Host {
 
 extension ProfileGesture {
     var symbol: String {
-        switch self {
+        if plain != self { return "hand.raised.fingers.spread" }
+        return switch self {
         case .indexTap: "hand.point.up"
         case .indexDoubleTap: "hand.tap"
         case .indexTripleTap: "hand.tap.fill"
