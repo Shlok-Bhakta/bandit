@@ -104,11 +104,18 @@ profiles take about 2.5 KB.
 | `dial.cw` · `dial.ccw` | Pinch and turn the wrist: one step per 9° detent, clockwise or anticlockwise. Mirrored on the left wrist, so "clockwise" is the same turn on either hand |
 | `flick.up` · `flick.down` · `flick.left` · `flick.right` | Pinch, hold, and flick the wrist (the way the air mouse would go: bend the hand up or down, or swing it left or right). It fires during the hold, once per flick, so you can flick again before letting go. Firmware 0.15.0 |
 | `band.<event>` · `band.<finger>.<event>` | Whatever the band itself reports, as it reports it (below). Firmware 0.15.0 |
+| `palmUp.<gesture>` · `palmDown.<gesture>` · `palmSide.<gesture>` | A tap, hold or swipe (not the dial or flicks) with the palm facing up, down or sideways, like `palmUp.index.tap`. It wins over the plain gesture while the palm faces so; the plain one still works the other ways. Experimental firmware 0.22.2 |
 
 **Flicks** need wrist motion, so the first flick of a pinch waits for it to start (a moment), and
 the motion stays on for 30 s after a pinch in a profile with flicks. A flick back the other way
 right after one isn't a second flick. A pinch that flicked or turned isn't `index.hold` when it
 lets go. A `pointer` profile has no flicks on a computer or a phone: there the pinch moves the pointer.
+
+**Palm ways** need the band's orientation, so a profile that binds one keeps wrist motion on
+while it's active (more band battery). Teach it your wrist once: the Cardputer's **O**, palm down
+then palm up, holding still (or `palm calibrate on`, `palm down`, `palm up`, `palm calibrate off`
+over serial). Without that it uses a right wrist's. Use them for a few extra controls; plain
+gestures stay the default.
 
 ### Band events (experimental)
 

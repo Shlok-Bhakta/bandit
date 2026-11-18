@@ -87,6 +87,14 @@ const DIAL_SETTLE: f64 = 0.25;
 /// A light tick on the band for each dial step that did something, so the dial feels like a knob
 /// with detents (its shortest pulse, gently).
 const DIAL_TICK: bandit_profiles::Pulse = bandit_profiles::Pulse { at_ms: 0, ms: 20, strength: 35 };
+/// Swipe typing: the most samples of a word's trace (~100 a second), the fewest worth decoding,
+/// how many guesses are kept, how long an index tap swaps in the next one (s), and how long wrist
+/// motion stays on after a word, so the next starts at once (turning it on takes the band ~0.8 s).
+const SWIPE_SAMPLES: usize = 600;
+const SWIPE_MIN_SAMPLES: usize = 8;
+const SWIPE_GUESSES: usize = 5;
+const SWIPE_PICK: f64 = 3.0;
+const SWIPE_WARM: f64 = 60.0;
 /// The band's orientation is this old at most (s) for a gesture's palm way.
 const PALM_FRESH: f64 = 1.0;
 /// Below this the wrist is still again and the next flick may come (°/s).
@@ -105,6 +113,15 @@ const SWITCHER_MAX: f64 = 15.0;
 /// A typing profile's handwriting sleeps after this long with nothing written (the band's model
 /// costs battery); any gesture wakes it.
 const WRITE_IDLE: f64 = 90.0;
+
+/// A word being swiped: where the wrist has gone since the middle finger went down (degrees, the
+/// air mouse's frame: x right, y up), and whether the band has called it a hold yet (a tap isn't
+/// a word).
+struct SwipeTrace {
+    points: Vec<[f32; 2]>,
+    at: [f64; 2],
+    held: bool,
+}
 
 /// The air mouse: the wrist's turn, while a pinch is held, as pointer moves.
 #[derive(Default)]
@@ -174,6 +191,11 @@ pub struct Controller<'a> {
     pub gestures: usize,
     /// Orientation samples, for the streaming report.
     pub orientations: usize,
+    /// Swipe typing: the word being traced, a finished one waiting to be decoded (`poll`), and the
+    /// last word's guesses, the one typed and until when an index tap swaps it.
+    swipe: Option<SwipeTrace>,
+    swiped_trace: Option<Vec<[f32; 2]>>,
+    swiped: Option<(Vec<&'static str>, usize, f64)>,
     /// When the band's orientation (`up`) last came.
     up_at: f64,
     /// The palm's way last time it was read (its hysteresis starts from there).
@@ -256,7 +278,7 @@ impl<'a> Controller<'a> {
         remote.take_switched();
         Self {
             remote, router: GestureRouter::default(), knob: VolumeKnob::new(), haptics: Default::default(), alerts_until: f64::NEG_INFINITY, next_ring: f64::NEG_INFINITY,
-            gestures: 0, orientations: 0, up_at: f64::NEG_INFINITY, facing: band_core::controls::palm::Palm::Down, motion_field: 0, battery_detail: None, motion: 0, hold: None, last_writing_request: f64::NEG_INFINITY, talking: None, voice: None, taps: Taps::default(), taps_for: remote.generation(),
+            gestures: 0, orientations: 0, swipe: None, swiped_trace: None, swiped: None, up_at: f64::NEG_INFINITY, facing: band_core::controls::palm::Palm::Down, motion_field: 0, battery_detail: None, motion: 0, hold: None, last_writing_request: f64::NEG_INFINITY, talking: None, voice: None, taps: Taps::default(), taps_for: remote.generation(),
             menu: None, menu_closed: f64::NEG_INFINITY, quiet_off: false,
             hold_seen: f64::NEG_INFINITY, pointer: Pointer::default(), up: None,
             write_awake_until: f64::NEG_INFINITY, was_typing: false, burst: None, pointer_warm_until: f64::NEG_INFINITY, pointing: None, click_until: f64::NEG_INFINITY, arm_dial: false,
@@ -383,8 +405,8 @@ impl<'a> Controller<'a> {
                 crate::cardputer::menu(true);
             }
             Do::Buzz(pattern) => self.play(now, pattern),
-            // Only `middle.hold` points (`event`); elsewhere the check refused it.
-            Do::Point => {}
+            // Only `middle.hold` points or swipes (`event`); elsewhere the check refused it.
+            Do::Point | Do::Swipe => {}
             Do::Apps(forward) => {
                 let Some(active) = self.active().filter(|a| a.kind.computer()) else {
                     info!("{}: the app switcher is for computers", gesture.name());
@@ -491,7 +513,12 @@ impl<'a> Controller<'a> {
                 if let Some(finger) = finger.filter(|_| !message.synthetic) {
                     if message.derived_action == "buttonHold" { self.taps.hold(finger); } else if released { self.taps.release(finger, now); }
                 }
+                if message.finger == "middle" && !message.synthetic && (message.action == "press" || message.derived_action == "buttonPress")
+                    && self.swipe.is_none() && active.as_ref().is_some_and(|a| a.kind.computer() && a.profile().swipes(a.kind.host_kind())) {
+                    self.swipe = Some(SwipeTrace { points: Vec::with_capacity(SWIPE_SAMPLES / 2), at: [0.0; 2], held: false });
+                }
                 if message.finger == "middle" && released {
+                    if let Some(trace) = self.swipe.take().filter(|trace| trace.held) { self.swiped_trace = Some(trace.points); }
                     if let Some((handle, _)) = self.talking.take() { self.remote.release(handle); }
                     if let Some(voice) = &mut self.voice { voice.2 = true; }
                     if self.pointing.take().is_some() {
@@ -547,6 +574,10 @@ impl<'a> Controller<'a> {
                     Recognized::Tap(tap @ (Tap::IndexTap | Tap::IndexDoubleTap | Tap::MiddleTap | Tap::MiddleDoubleTap)) => {
                         let finger = if matches!(tap, Tap::IndexTap | Tap::IndexDoubleTap) { Finger::Index } else { Finger::Middle };
                         let double = matches!(tap, Tap::IndexDoubleTap | Tap::MiddleDoubleTap);
+                        // Just after a swiped word: a tap types the next guess instead.
+                        if finger == Finger::Index && self.swiped.as_ref().is_some_and(|(.., until)| now < *until) {
+                            return self.next_guess(now);
+                        }
                         // Just after the held air mouse: a tap clicks where it left the pointer.
                         if finger == Finger::Index && now < self.click_until {
                             for _ in 0..if double { 2 } else { 1 } { self.remote.click(buttons::LEFT); }
@@ -580,6 +611,15 @@ impl<'a> Controller<'a> {
                                 if self.voice.is_none() {
                                     if let Some(handle) = self.remote.hold_media(MediaKey::Voice) { self.voice = Some((handle, now, false)); }
                                 }
+                            }
+                            Do::Swipe if active.kind.computer() => {
+                                info!("GESTURE: {}: swipe a word", held.name());
+                                self.swipe.get_or_insert_with(|| SwipeTrace { points: Vec::with_capacity(SWIPE_SAMPLES / 2), at: [0.0; 2], held: false }).held = true;
+                                self.pointer_warm_until = now + SWIPE_WARM;
+                            }
+                            Do::Swipe => {
+                                info!("GESTURE: {}: swipe typing is for computers", held.name());
+                                self.buzz_long(now);
                             }
                             Do::Point if active.kind.computer() || active.kind == Kind::Phone => {
                                 info!("GESTURE: middle.hold: the air mouse, while held");
@@ -656,6 +696,8 @@ impl<'a> Controller<'a> {
     /// Handwriting on or off as the mode asks, what it wrote typed, queued haptics. Returns bytes
     /// for the band.
     pub fn poll(&mut self, session: &mut BandSession, now: f64) -> Vec<u8> {
+        // Here, not as the band's message comes in: the decoder wants ~6 KB of stack.
+        if let Some(trace) = self.swiped_trace.take() { self.decode_swipe(trace, now); }
         let field = control::MOTION_FIELD.load(std::sync::atomic::Ordering::Relaxed);
         if field != self.motion_field && session.streams_enabled() {
             self.motion_field = field;
@@ -692,6 +734,7 @@ impl<'a> Controller<'a> {
             self.play(now, &pattern);
             // Into a pointer profile (the air mouse's mode): motion starts now, not at the first pinch.
             if self.active().is_some_and(|a| a.points()) { self.pointer_warm_until = now + POINTER_WARM; }
+            if self.active().is_some_and(|a| a.profile().swipes(a.kind.host_kind())) { self.pointer_warm_until = now + SWIPE_WARM; }
         }
         if let Some(alert) = self.remote.take_alert() { self.buzz_alert(now, alert); }
         if let Some(pattern) = self.remote.take_play() { self.play(now, &pattern); }
@@ -713,10 +756,10 @@ impl<'a> Controller<'a> {
         let active = self.active();
         // Wrist motion streams ~70 messages a second: only while a pinch hold can use it, in a
         // profile that has a use for it (the dial, or the pointer).
-        let uses_motion = active.as_ref().is_some_and(|a| a.profile().uses_motion(a.kind.host_kind()));
-        let warm = active.as_ref().is_some_and(|a| a.points() || a.profile().uses_motion(a.kind.host_kind())) && now < self.pointer_warm_until;
+        let uses_motion = active.as_ref().is_some_and(|a| a.profile().uses_motion(a.kind.host_kind()) || a.profile().swipes(a.kind.host_kind()));
+        let warm = active.as_ref().is_some_and(|a| a.points() || a.profile().uses_motion(a.kind.host_kind()) || a.profile().swipes(a.kind.host_kind())) && now < self.pointer_warm_until;
         let pinching = self.hold.is_some() && now - self.hold_seen < HOLD_LOST || self.pinch_down.is_some_and(|at| now - at < HOLD_LOST)
-            || self.pointing.is_some_and(|at| now - at < POINT_MAX);
+            || self.pointing.is_some_and(|at| now - at < POINT_MAX) || self.swipe.is_some();
         // The gesture lab shows every pinch's swings, flicks bound or not.
         // A profile with palm ways reads the palm at every gesture: the band's orientation all along.
         let palms = active.as_ref().is_some_and(|a| a.profile().palms(a.kind.host_kind()))
@@ -844,6 +887,13 @@ impl Controller<'_> {
         let pointer = &mut self.pointer;
         let dt = pointer.last_us.replace(timestamp_us).map(|last| timestamp_us.saturating_sub(last) as f64 / 1e6);
         let Some(dt) = dt.filter(|dt| *dt > 0.0 && *dt <= MAX_DT) else { return };
+        // A word being swiped: where the wrist has gone, in the air mouse's frame.
+        if let Some(trace) = self.swipe.as_mut() {
+            let [x, y] = screen(pointer.bias.rate(raw), roll);
+            let y = if hand == Some(Hand::Left) { -y } else { y };
+            trace.at = [trace.at[0] + x * dt, trace.at[1] + y * dt];
+            if trace.points.len() < SWIPE_SAMPLES { trace.points.push([trace.at[0] as f32, trace.at[1] as f32]); }
+        }
         let clutched = self.menu.is_none()
             && (points && self.hold.is_some() && now - self.hold_seen < HOLD_LOST || self.pointing.is_some_and(|at| now - at < POINT_MAX));
         pointer.bias.learn(raw, dt);
@@ -918,6 +968,40 @@ impl Controller<'_> {
 }
 
 impl Controller<'_> {
+    /// A swiped word's trace: the likeliest word typed (and a space), the rest kept for `next_guess`.
+    fn decode_swipe(&mut self, trace: Vec<[f32; 2]>, now: f64) {
+        if trace.len() < SWIPE_MIN_SAMPLES {
+            return info!("SWIPE: {} samples, too few: nothing typed (is wrist motion on?)", trace.len());
+        }
+        // The trace, for tuning the decoder on real swipes.
+        for (i, chunk) in trace.chunks(50).enumerate() {
+            info!("SWIPE trace {i}: {}", chunk.iter().map(|[x, y]| format!("{x:.1},{y:.1}")).collect::<Vec<_>>().join(" "));
+        }
+        let started = std::time::Instant::now();
+        let mut guesses = [None; SWIPE_GUESSES];
+        swipe::Decoder::new(swipe::LEXICON).decode(&trace, &mut guesses);
+        let words: Vec<&'static str> = guesses.iter().flatten().map(|guess| guess.word).collect();
+        info!("SWIPE: {} in {} ms ({} samples)", guesses.iter().flatten().map(|g| format!("{} {:.1}", g.word, g.score)).collect::<Vec<_>>().join(", "),
+              started.elapsed().as_millis(), trace.len());
+        let Some(first) = words.first() else { return self.buzz_long(now) };
+        self.remote.type_text(&format!("{first} "));
+        crate::cardputer::note(format!("{first}    {}", words[1..].join("  ")));
+        self.feedback(now, Feedback::Gesture);
+        self.swiped = Some((words, 0, now + SWIPE_PICK));
+    }
+
+    /// An index tap just after a swiped word: it's erased and the next guess typed instead.
+    fn next_guess(&mut self, now: f64) {
+        let Some((words, index, until)) = self.swiped.as_mut() else { return };
+        for _ in 0..=words[*index].len() { self.remote.send(Action::Key { modifiers: 0, usage: keys::BACKSPACE }); }
+        *index = (*index + 1) % words.len();
+        *until = now + SWIPE_PICK;
+        let word = words[*index];
+        info!("SWIPE: next guess {word}");
+        self.remote.type_text(&format!("{word} "));
+        crate::cardputer::note(format!("{word}    guess {} of {}", *index + 1, words.len()));
+    }
+
     /// The palm's way now (`PALM_FRESH`), from the band's roll against this wrist's calibration.
     fn facing(&mut self, now: f64) -> Option<(bandit_profiles::Facing, f64)> {
         use band_core::controls::palm::{Palm, PalmCalibration};

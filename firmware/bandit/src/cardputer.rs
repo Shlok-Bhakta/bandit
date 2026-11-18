@@ -53,6 +53,9 @@ pub fn gesture(name: &str, action: &bandit_profiles::Action) {
     *GESTURE.lock().unwrap() = Some((text, Instant::now()));
 }
 
+/// Something to show where the last gesture goes (swipe typing's guesses).
+pub fn note(text: String) { *GESTURE.lock().unwrap() = Some((text, Instant::now())); }
+
 fn gesture_name(name: &str) -> String {
     for (key, words) in [("palmUp.", "Up"), ("palmDown.", "Down"), ("palmSide.", "Side")] {
         if let Some(rest) = name.strip_prefix(key) { return format!("{words} {}", gesture_name(rest).to_lowercase()); }
@@ -107,6 +110,7 @@ fn action_name(action: &bandit_profiles::Action) -> String {
         Do::Buzz(_) => "Buzz".into(),
         Do::Apps(forward) => if *forward { "App switcher" } else { "App switcher back" }.into(),
         Do::Point => "Air mouse".into(),
+        Do::Swipe => "Swipe typing".into(),
     }
 }
 

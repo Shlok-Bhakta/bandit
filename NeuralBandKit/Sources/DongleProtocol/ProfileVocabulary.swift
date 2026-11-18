@@ -157,6 +157,7 @@ extension ProfileFormat {
         ("profile:back · profile:home · profile:app", "Modes (firmware 0.17): back down to where this profile was entered from (home if none; at home, home's buzz again); straight home (the start profile); up into the profile listing the computer's app in front"),
         ("host:next · host:previous · host:<kind>", "Send gestures to another connected host"),
         ("menu", "The letter menu: write one letter next"),
+        ("swipe", "middle.hold only, experimental: swipe typing. Hold the middle finger and trace a word with the wrist over an imagined phone keyboard; it's typed (and a space) when you let go. An index tap in the next 3 s swaps in the next guess. Computers"),
         ("write · write:<3–60>", "Handwriting on (two buzzes), typed on the computer; off (one buzz) after 10 s, or the given seconds, with nothing written. Again while on: off now"),
     ]
 

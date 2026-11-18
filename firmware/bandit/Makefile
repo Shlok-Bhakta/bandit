@@ -86,7 +86,7 @@ setup:
 
 build:
 ifdef BUILD_HOST
-	@cd ../.. && git ls-files --cached --others --exclude-standard firmware/bandit firmware/band-core firmware/bandit-profiles \
+	@cd ../.. && git ls-files --cached --others --exclude-standard firmware/bandit firmware/band-core firmware/bandit-profiles firmware/swipe \
 	  | while read -r file; do [ -e "$$file" ] && echo "$$file"; done | rsync -a --files-from=- . $(BUILD_HOST):$(BUILD_DIR)/repo/
 	ssh $(BUILD_HOST) 'export PATH=$$HOME/$(BUILD_DIR)/bin:$$HOME/.cargo/bin:$$PATH && . $$HOME/$(BUILD_DIR)/export-esp.sh && \
 	  cd $(BUILD_DIR)/repo/firmware/bandit && cargo build --release && \

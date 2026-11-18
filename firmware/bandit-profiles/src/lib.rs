@@ -451,6 +451,9 @@ pub enum Action {
     /// until the finger lets go, and an index tap just after clicks (computers, and iPhones with
     /// AssistiveTouch).
     Point,
+    /// `middle.hold` only: swipe typing (experimental). The wrist traces a word over an imagined
+    /// phone keyboard while the finger is held, and the word is typed when it lets go.
+    Swipe,
 }
 
 /// What one gesture does: a default, and variants for kinds of host.
@@ -520,6 +523,9 @@ impl Profile {
     }
 
     /// Whether a pinch hold needs wrist motion here (the pointer, a bound dial or flicks).
+    /// Whether `middle.hold` swipe-types here (wrist motion stays warm for the next word).
+    pub fn swipes(&self, kind: HostKind) -> bool { self.action(Gesture::MiddleHold, kind) == Some(&Action::Swipe) }
+
     pub fn uses_motion(&self, kind: HostKind) -> bool {
         self.points(kind) || [Gesture::DialCw, Gesture::DialCcw].into_iter().any(|g| self.action(g, kind).is_some()) || self.flicks(kind)
     }
@@ -719,7 +725,7 @@ impl RawFile {
             let (Some(letter), None) = (chars.next(), chars.next()) else { return Err(Error::new(path, "a menu key is one letter or digit")) };
             if !(letter.is_ascii_lowercase() || letter.is_ascii_digit()) { return Err(Error::new(path, "a menu key is a–z or 0–9")); }
             let action = parse_action_in(text, &names, &path)?;
-            if matches!(action, Action::Hold(_) | Action::Point | Action::Menu) { return Err(Error::new(path, "the menu can't hold a key, point or open itself")); }
+            if matches!(action, Action::Hold(_) | Action::Point | Action::Swipe | Action::Menu) { return Err(Error::new(path, "the menu can't hold a key, point or open itself")); }
             menu.insert(letter, action);
         }
         let mut start = [0usize; 3];
@@ -823,6 +829,9 @@ fn parse_binding(value: &Value, gesture: Gesture, names: &Names, path: &str) -> 
         if matches!(action, Action::Hold(_)) && gesture.plain() != Gesture::MiddleHold {
             return Err(Error::new(path, "hold: only works on middle.hold (it's released with the finger)"));
         }
+        if matches!(action, Action::Swipe) && gesture.plain() != Gesture::MiddleHold {
+            return Err(Error::new(path, "swipe only works on middle.hold (the word is traced while it's held)"));
+        }
         if matches!(action, Action::Point) && gesture.plain() != Gesture::MiddleHold {
             return Err(Error::new(path, "mouse:point only works on middle.hold (the pointer moves while it's held)"));
         }
@@ -864,6 +873,7 @@ pub fn parse_action_in(text: &str, names: &Names, path: &str) -> Result<Action, 
     Ok(match kind {
         "none" if arg.is_empty() => Action::None,
         "menu" if arg.is_empty() => Action::Menu,
+        "swipe" if arg.is_empty() => Action::Swipe,
         "write" => Action::Write(if arg.is_empty() { WRITE_SECONDS } else {
             arg.parse::<u8>().ok().filter(|n| (3..=60).contains(n)).ok_or_else(|| fail("write: stops after 3–60 s with nothing written".into()))?
         }),

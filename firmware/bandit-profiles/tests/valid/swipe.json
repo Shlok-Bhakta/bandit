@@ -1,0 +1,8 @@
+{
+  "format": "bandit-profiles",
+  "version": 1,
+  "name": "Swipe typing",
+  "profiles": [
+    { "id": "swipe", "name": "Swipe", "gestures": { "middle.hold": "swipe", "middle.doubleTap": "key:backspace" } }
+  ]
+}

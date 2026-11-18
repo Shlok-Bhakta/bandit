@@ -246,6 +246,9 @@ public enum ProfileAction: Equatable, Sendable {
     case apps(Bool)
     /// The air mouse while `middle.hold` lasts (only there); index taps just after click.
     case point
+    /// Swipe typing while `middle.hold` lasts (only there; experimental firmware): the wrist traces
+    /// a word over an imagined phone keyboard, typed when the finger lets go.
+    case swipe
 }
 
 // MARK: the checked set
@@ -482,7 +485,7 @@ private struct RawFile {
             guard ("a"..."z").contains(letter) || ("0"..."9").contains(letter) else { throw ProfileError(path, "a menu key is a–z or 0–9") }
             let action = try F.parseAction(member.value.string ?? "", ids: ids, path: path, buzzes: patterns)
             switch action {
-            case .hold, .point, .menu: throw ProfileError(path, "the menu can't hold a key, point or open itself")
+            case .hold, .point, .swipe, .menu: throw ProfileError(path, "the menu can't hold a key, point or open itself")
             default: menu[member.key] = action
             }
         }
@@ -561,6 +564,9 @@ extension ProfileFormat {
             if case .hold = action, gesture.plain != .middleHold {
                 throw ProfileError(path, "hold: only works on middle.hold (it's released with the finger)")
             }
+            if case .swipe = action, gesture.plain != .middleHold {
+                throw ProfileError(path, "swipe only works on middle.hold (the word is traced while it's held)")
+            }
             if case .point = action, gesture.plain != .middleHold {
                 throw ProfileError(path, "mouse:point only works on middle.hold (the pointer moves while it's held)")
             }
@@ -603,6 +609,7 @@ extension ProfileFormat {
         switch kind {
         case "none" where arg.isEmpty: return .none
         case "menu" where arg.isEmpty: return .menu
+        case "swipe" where arg.isEmpty: return .swipe
         case "write":
             if arg.isEmpty { return .write(ProfileFormat.writeSeconds) }
             guard let seconds = UInt8(arg), (3...60).contains(seconds) else { throw fail("write: stops after 3–60 s with nothing written") }
