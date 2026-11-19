@@ -112,30 +112,19 @@ pub fn stack_left() -> usize {
     (std::ptr::addr_of!(here) as usize).saturating_sub(start)
 }
 
-// PROBE: heap tracing (CONFIG_HEAP_TRACING_STANDALONE): `memory trace start|stop|dump`.
-extern "C" {
-    fn heap_trace_init_standalone(buffer: *mut core::ffi::c_void, records: usize) -> i32;
-    fn heap_trace_start(mode: u32) -> i32;
-    fn heap_trace_stop() -> i32;
-    fn heap_trace_dump();
-}
-
-pub fn trace(what: &str) {
-    const RECORDS: usize = 250;
-    static BUFFER: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    let buffer = *BUFFER.get_or_init(|| {
-        let buffer = vec![0u32; RECORDS * 20].leak().as_mut_ptr() as usize;
-        let rc = unsafe { heap_trace_init_standalone(buffer as *mut _, RECORDS) };
-        log::info!("PROBE: trace init rc {rc}");
-        buffer
-    });
-    let _ = buffer;
-    let rc = match what {
-        "start" => unsafe { heap_trace_start(1) },
-        "stop" => unsafe { heap_trace_stop() },
-        _ => { unsafe { heap_trace_dump() }; 0 }
-    };
-    log::info!("PROBE: trace {what} rc {rc}, free {}", free());
+/// PROBE: the heap each way of running something on a thread of its own keeps afterwards.
+pub fn thread_test(n: u32) {
+    let settle = || std::thread::sleep(std::time::Duration::from_millis(300));
+    settle();
+    let before = free();
+    for _ in 0..n { let _ = spawn(c"t-spawn", 3072, || {}); settle(); }
+    let spawned = free();
+    for _ in 0..n { let _ = run_on(c"t-run", 3072, None, || 1); settle(); }
+    let ran = free();
+    for _ in 0..n { let _ = spawn(c"t-join", 3072, || {}).map(|t| t.join()); settle(); }
+    let joined = free();
+    log::info!("PROBE: threads {n}: detached {} B, run_on {} B, joined {} B", before as isize - spawned as isize,
+               spawned as isize - ran as isize, ran as isize - joined as isize);
 }
 
 /// Each heap region's free bytes and largest block, on the console (`memory regions`).

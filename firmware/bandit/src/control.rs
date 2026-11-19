@@ -695,7 +695,7 @@ pub fn run(remote: &Remote, line: &str, from: Option<u16>) {
         "status" => info!("STATUS {}", status_json(remote, from.unwrap_or(0))),
         "bench" => crate::spawn_bench(remote.clone()),
         "memory" if rest == "regions" => crate::memory::print_regions(),
-        "memory" if rest.starts_with("trace ") => crate::memory::trace(&rest[6..]),
+        "memory" if rest.starts_with("threads") => crate::memory::thread_test(rest[7..].trim().parse().unwrap_or(10)),
         "memory" if rest.starts_with("test") => remote.memtest(rest[4..].trim().parse().unwrap_or(20)),
         "reboot" => {
             info!("CONTROL: rebooting");

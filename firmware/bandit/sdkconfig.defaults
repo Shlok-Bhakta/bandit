@@ -9,6 +9,9 @@ CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
 # everything is: QIO at 80 MHz (`make flash` passes 80 MHz; espflash's default was 40) made the
 # band's packets 5x faster than DIO at 40 (0.15.2's `bench`). The bootloader switches to QIO.
 CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
+# Constants are read from flash through a data cache: 16 KB of it (32 by default) leaves 16 KB
+# more heap, and bench's packets and swipe decoding didn't slow (0.23.4).
+CONFIG_ESP32S3_DATA_CACHE_16KB=y
 # Full speed (the dongle is on USB power): the band session's key exchange is CPU-bound.
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
 
@@ -56,11 +59,18 @@ CONFIG_FREERTOS_USE_TRACE_FACILITY=y
 # FreeRTOS, heap and ringbuf code stays in IRAM (0.15.2 moved it to flash for ~28 KB of heap):
 # context switches and malloc on every packet shouldn't wait on flash cache misses.
 CONFIG_SPI_FLASH_ROM_IMPL=y
+# Flash chip drivers live in IRAM (flash writes run with the cache off). The Cardputer's chip is
+# "generic"; GD's and Winbond's stay for other boards, the rest of the vendors' go (~2.5 KB).
+CONFIG_SPI_FLASH_SUPPORT_ISSI_CHIP=n
+CONFIG_SPI_FLASH_SUPPORT_MXIC_CHIP=n
+CONFIG_SPI_FLASH_SUPPORT_BOYA_CHIP=n
+CONFIG_SPI_FLASH_SUPPORT_TH_CHIP=n
+CONFIG_SPI_FLASH_SUPPORT_MXIC_OPI_CHIP=n
 CONFIG_ESP_EVENT_POST_FROM_IRAM_ISR=n
 
 # Stacks, from the log's `memory: stack unused` (0.15.1): esp_timer used 0.6 KB of 3.5, Tmr Svc
-# 0.7 of 2, main 17.4 of 23.4.
-CONFIG_ESP_TIMER_TASK_STACK_SIZE=2560
+# 0.7 of 2, main 17.4 of 23.4; esp_timer at most 0.6 KB of 2.5 since (kiwi's logs, 0.17-0.23).
+CONFIG_ESP_TIMER_TASK_STACK_SIZE=2048
 CONFIG_FREERTOS_TIMER_TASK_STACK_DEPTH=1536
 # Prepared (long) writes: never used (iOS and macOS write within their MTU); 64 by default.
 CONFIG_BT_NIMBLE_ATT_MAX_PREP_ENTRIES=16
@@ -73,7 +83,3 @@ CONFIG_ESP_COEX_SW_COEXIST_ENABLE=n
 # The Cardputer's screen (cardputer.rs) is drawn a few times a second at most: its SPI interrupt
 # can wait out a flash write, and stays out of IRAM (whose growth comes out of the heap).
 CONFIG_SPI_MASTER_ISR_IN_IRAM=n
-
-# PROBE: heap tracing for the leak hunt (remove).
-CONFIG_HEAP_TRACING_STANDALONE=y
-CONFIG_HEAP_TRACING_STACK_DEPTH=6
