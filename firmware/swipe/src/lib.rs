@@ -7,8 +7,12 @@
 //! to the trace with a free scale, a little rotation and a vertical squash (wrists swing wider
 //! than they lift), and what the best fit leaves unexplained is the word's shape cost; a Zipf
 //! prior from the lexicon's frequency order breaks the ties shape alone cannot (`as`, `df`, `jk`
-//! look the same). This is SHARK2's shape channel (Kristensson & Zhai, 2004) with the location
-//! channel left out, plus where the stroke heads (its steps) beside where it is.
+//! look the same). This is SHARK2's shape channel (Kristensson & Zhai, 2004), plus where the
+//! stroke heads (its steps) beside where it is.
+//!
+//! With a keyboard on screen ([`Decoder::on_screen`]) the trace is in the keyboard's own frame,
+//! so where it runs means something too: SHARK2's location channel adds how far the trace runs
+//! from each word's keys, the ends counting most, which tells apart what shape cannot (`we`, `to`).
 //!
 //! Two looks. The first goes through every word: two cheap gates (where the trace's start,
 //! middle and end lie against the word's) drop most, and the rest are fitted without building
@@ -41,6 +45,27 @@ pub const GATE_KEYS: f32 = 1.5;
 /// Vertical distance between keyboard rows, in key widths. A phone's keys are taller than wide,
 /// but people swiping in the air flatten rows together; the fit's squash allowance covers the rest.
 pub const ROW_PITCH: f32 = 1.0;
+
+/// The keyboard's edges in key widths, in [`key_centre`]'s frame: [left, bottom], [right, top],
+/// half a key past the outer keys' centres. A trace drawn over a keyboard on screen stays inside.
+pub const KEYBOARD: [[f32; 2]; 2] = [[-0.5, -1.5], [9.5, 1.5]];
+/// The location channel ([`Decoder::on_screen`]): a word's location costs the weighted mean of the
+/// trace's squared distances from its path (point by point, warped as [`LOCATION_WARP`] allows;
+/// key widths²) beyond [`LOCATION_TUNNEL`], over this. Lower trusts where the trace runs over its
+/// shape. Tuned on synthetic traces (README), like the rest: 0.1–0.3 are within a point.
+pub const LOCATION_VARIANCE: f32 = 0.15;
+/// Distances within this many key widths of the path are free: aiming at a key is never exact.
+pub const LOCATION_TUNNEL: f32 = 0.15;
+/// The trace's ends weigh this much more than its middle (the weight runs linearly between): a
+/// stroke starts on its first key, the hand aiming, and stops on its last.
+pub const LOCATION_ENDS: f32 = 2.0;
+/// A word whose first or last key is further than this (key widths) from the trace's start or end
+/// is not even laid out.
+pub const LOCATION_GATE: f32 = 2.0;
+/// How far (points of [`POINTS`]) the location comparison may shift the trace along the path: an
+/// overshoot or a stroke slow to leave its first key puts its points a few places along. Worth
+/// 3–4 points of top-1 over lockstep at medium noise.
+pub const LOCATION_WARP: usize = 3;
 
 /// One decoded word. `score` is a cost (a negative log-likelihood, up to a constant): LOWER is
 /// better, and differences mean something (a gap of 1 is a factor of e in likelihood).
@@ -265,9 +290,15 @@ struct Trace {
 
 impl Trace {
     /// The smoothed trace resampled and normalized; `None` if it has no extent.
+    #[cfg(test)]
     fn new(trace: &[[f32; 2]], half: usize, length: f32, tangent_weight: f32) -> Option<Self> {
         let mut p = [[0.0; 2]; POINTS];
         resample_by(trace.len(), |i| smoothed(trace, i, half), length, &mut p);
+        Self::normalized(p, tangent_weight)
+    }
+
+    /// The resampled trace normalized; `None` if it has no extent.
+    fn normalized(mut p: [[f32; 2]; POINTS], tangent_weight: f32) -> Option<Self> {
         if normalize(&mut p) == 0.0 { return None }
         Some(Self::from_points(p, tangent_weight))
     }
@@ -782,6 +813,107 @@ impl Gate {
 /// the squash allowance alone can make it 2¼ times.
 const SHORT_SIDE: f32 = 3.0;
 
+/// The location channel: the trace resampled where it is (the keyboard's frame, not normalized),
+/// and how its points are weighed. Paths come laid out with rows squashed; `unsquash` undoes it.
+struct Place {
+    at: [[f32; 2]; POINTS],
+    /// Each point's weight over the variance, the weights summing to 1: 1 in the middle, rising
+    /// linearly to 1 + ends at both ends.
+    weight: [f32; POINTS],
+    /// The first look's: the start, the halfway point and the end, each weighed by what it stands
+    /// for (a third of the points around it).
+    marks: [[f32; 2]; 3],
+    mark_weight: [f32; 3],
+    tunnel: f32,
+    gate2: f32,
+    unsquash: f32,
+}
+
+impl Place {
+    fn new(at: [[f32; 2]; POINTS], d: &Decoder, squash: f32) -> Self {
+        let raw = |i: usize| 1.0 + d.location_ends.max(0.0) * (2.0 * i as f32 / (POINTS - 1) as f32 - 1.0).abs();
+        let total: f32 = (0..POINTS).map(raw).sum();
+        let per = recip(total * d.location_variance.max(1e-6));
+        let weight = core::array::from_fn(|i| raw(i) * per);
+        // A third of the points around each mark: what each stands for in the full sum.
+        let third = |range: core::ops::Range<usize>| range.map(raw).sum::<f32>() * per;
+        let h = POINTS / 2;
+        let mid = [0.5 * (at[h - 1][0] + at[h][0]), 0.5 * (at[h - 1][1] + at[h][1])];
+        Place {
+            at,
+            weight,
+            marks: [at[0], mid, at[POINTS - 1]],
+            mark_weight: [third(0..POINTS / 3), third(POINTS / 3..POINTS - POINTS / 3), third(POINTS - POINTS / 3..POINTS)],
+            tunnel: d.location_tunnel.max(0.0),
+            gate2: d.location_gate * d.location_gate,
+            unsquash: recip(squash),
+        }
+    }
+
+    /// The squared distance beyond the tunnel.
+    fn excess(&self, dx: f32, dy: f32) -> f32 {
+        let d2 = dx * dx + dy * dy;
+        if d2 <= self.tunnel * self.tunnel { return 0.0 }
+        let e = sqrt(d2) - self.tunnel;
+        e * e
+    }
+
+    /// Whether the word's first and last keys are near enough the trace's ends ([`Decoder::location_gate`]).
+    fn ends_pass(&self, word: &[u8]) -> bool {
+        let (Some(&a), Some(&z)) = (word.first(), word.last()) else { return false };
+        let (a, z) = (a.wrapping_sub(b'a') as usize, z.wrapping_sub(b'a') as usize);
+        if a >= 26 || z >= 26 { return true }
+        let near = |k: [f32; 2], p: [f32; 2]| (k[0] - p[0]) * (k[0] - p[0]) + (k[1] - p[1]) * (k[1] - p[1]) <= self.gate2;
+        near(KEYS[a], self.marks[0]) && near(KEYS[z], self.marks[2])
+    }
+
+    /// The first look's location cost, from the word's ends and halfway point alone.
+    fn quick(&self, k: &Keys) -> f32 {
+        let u = self.unsquash;
+        let (a, m, z) = (k.at[0], k.half_way(), k.at[k.n - 1]);
+        let mut cost = 0.0;
+        for ((p, q), w) in [a, m, z].iter().zip(&self.marks).zip(&self.mark_weight) {
+            cost += w * self.excess(p[0] - q[0], p[1] * u - q[1]);
+        }
+        cost
+    }
+
+    /// The second look's: point by point against the word's path (rounded, rows squashed).
+    fn cost(&self, w: &[[f32; 2]; POINTS], band: usize) -> f32 {
+        let u = self.unsquash;
+        if band == 0 {
+            let mut cost = 0.0;
+            for ((p, q), a) in w.iter().zip(&self.at).zip(&self.weight) {
+                cost += a * self.excess(p[0] - q[0], p[1] * u - q[1]);
+            }
+            return cost;
+        }
+        const INF: f32 = f32::INFINITY;
+        let mut prev = [INF; POINTS];
+        let mut row = [INF; POINTS];
+        for i in 0..POINTS {
+            let lo = i.saturating_sub(band);
+            let hi = (i + band).min(POINTS - 1);
+            if lo > 0 { row[lo - 1] = INF }
+            let (q, a) = (self.at[i], self.weight[i]);
+            for j in lo..=hi {
+                let cost = a * self.excess(w[j][0] - q[0], w[j][1] * u - q[1]);
+                let before = if i == 0 {
+                    if j == 0 { 0.0 } else { row[j - 1] }
+                } else if j == 0 {
+                    prev[0]
+                } else {
+                    prev[j].min(row[j - 1]).min(prev[j - 1])
+                };
+                row[j] = before + cost;
+            }
+            if hi + 1 < POINTS { row[hi + 1] = INF }
+            prev = row;
+        }
+        prev[POINTS - 1]
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Entry<'a> {
     word: &'a str,
@@ -821,8 +953,9 @@ pub struct Decoder<'a> {
     pub max_rotation: f32,
     /// Half-width of the trace's moving average, in samples (2 is 5 samples: 50 ms at 100 Hz).
     pub smoothing: usize,
-    /// A trace shorter than this (along its length, in the trace's own units: degrees from the band)
-    /// is a tap, not a swipe, and the lexicon's one-letter words come back, in frequency order.
+    /// A trace shorter than this (along its length, in the trace's own units: key widths from the
+    /// dongle, degrees from older ones) is a tap, not a swipe, and the lexicon's one-letter words
+    /// come back, in frequency order.
     pub tap_length: f32,
     /// How many of the first look's best words get the second (raised to the out list's length,
     /// at most [`SHORTLIST`], which is also the most `decode` returns). Each costs a path, a fit
@@ -848,6 +981,16 @@ pub struct Decoder<'a> {
     /// Corner rounding of every word's path before it is compared, as the σ of a smoothing along
     /// the path in fractions of its length: a hand never stops dead on a key, it cuts the corner.
     pub rounding: f32,
+    /// The trace is in the keyboard's own frame (key widths, keys at [`key_centre`]: a keyboard on
+    /// screen), so where it runs counts too: SHARK2's location channel. Off, only shape counts.
+    pub location: bool,
+    /// The location channel's knobs: [`LOCATION_VARIANCE`], [`LOCATION_TUNNEL`], [`LOCATION_ENDS`],
+    /// [`LOCATION_GATE`] (INFINITY turns the gate off) and [`LOCATION_WARP`] (0 is lockstep).
+    pub location_variance: f32,
+    pub location_tunnel: f32,
+    pub location_ends: f32,
+    pub location_gate: f32,
+    pub location_warp: usize,
 }
 
 impl<'a> Decoder<'a> {
@@ -869,12 +1012,26 @@ impl<'a> Decoder<'a> {
             gate: 60.0,
             mid_gate: 0.5,
             rounding: 0.06,
+            location: false,
+            location_variance: LOCATION_VARIANCE,
+            location_tunnel: LOCATION_TUNNEL,
+            location_ends: LOCATION_ENDS,
+            location_gate: LOCATION_GATE,
+            location_warp: LOCATION_WARP,
         }
+    }
+
+    /// A decoder for traces drawn over a keyboard on screen, in its frame ([`Decoder::location`]):
+    /// key widths, x right from `q`'s centre, y up from the home row ([`KEYBOARD`]'s edges). The
+    /// keyboard's shape is seen, so the fit allows less squash (0.8–1.2) and turn (8°); and the
+    /// triangle gates are off, the location gate doing their work (they cost 1–4 points here).
+    pub fn on_screen(lexicon: &'a str) -> Self {
+        Decoder { location: true, y_squash: [0.8, 1.2], max_rotation: 8.0, gate: 180.0, ..Self::new(lexicon) }
     }
 
     /// Decodes a trace (x right, y up, any units, position and size; ~100 Hz) into `out`, best
     /// first, and returns how many it filled (the rest are set to `None`). A tap (see
-    /// [`Decoder::tap_length`]) gives the one-letter words. No allocation: about 6 KB of stack.
+    /// [`Decoder::tap_length`]) gives the one-letter words. No allocation: 6–7 KB of stack.
     pub fn decode(&self, trace: &[[f32; 2]], out: &mut [Option<Candidate<'a>>]) -> usize {
         for o in out.iter_mut() {
             *o = None;
@@ -885,13 +1042,16 @@ impl<'a> Decoder<'a> {
         if length < self.tap_length { return self.taps(out) }
         let sigma = self.rounding * (POINTS - 1) as f32;
         let passes = (2.0 * sigma * sigma + 0.5) as usize;
-        let Some(t) = Trace::new(trace, half, length, self.tangent_weight) else { return self.taps(out) };
+        let mut at = [[0.0; 2]; POINTS];
+        resample_by(trace.len(), |i| smoothed(trace, i, half), length, &mut at);
+        let Some(t) = Trace::normalized(at, self.tangent_weight) else { return self.taps(out) };
         let quick = Quick::new(t.p, self.quick_tangent_weight);
         let gate = Gate::new(&t, self.gate, self.mid_gate);
         let limit = sin_cos(self.max_rotation.clamp(0.0, 45.0).to_radians());
         let squash = sqrt(self.y_squash[0] * self.y_squash[1]);
         let ratio = [self.y_squash[0] / squash, self.y_squash[1] / squash];
         let per_shape = 1.0 / self.shape_variance;
+        let place = self.location.then(|| Place::new(at, self, squash));
 
         // First look: every word, from its keys.
         let size = self.shortlist.max(out.len()).clamp(1, SHORTLIST);
@@ -904,13 +1064,16 @@ impl<'a> Decoder<'a> {
             // The lexicon is in frequency order, so once the prior alone loses, every later word does.
             if used == size && list[size - 1].is_some_and(|e| e.cost <= prior) { break }
             if !gate.ends_pass(word.as_bytes(), squash) { continue }
+            if place.as_ref().is_some_and(|p| !p.ends_pass(word.as_bytes())) { continue }
             if !k.lay_out(word.as_bytes(), squash) { continue }
             if gate.on && !gate.passes(&k) { continue }
             k.measure();
+            let located = place.as_ref().map_or(0.0, |p| p.quick(&k));
             // The most unexplained this word can have and still make the list.
-            let worst = if used == size { list[size - 1].map_or(f32::INFINITY, |e| (e.cost - prior) * self.shape_variance) } else { f32::INFINITY };
+            let worst = if used == size { list[size - 1].map_or(f32::INFINITY, |e| (e.cost - prior - located) * self.shape_variance) } else { f32::INFINITY };
+            if worst <= 0.0 { continue }
             let Some(unexplained) = quick_unexplained(quick.inv_energy, &k.quick_sums(&quick), limit, ratio, worst) else { continue };
-            insert(list, &mut used, Entry { word, cost: unexplained * per_shape + prior, prior });
+            insert(list, &mut used, Entry { word, cost: unexplained * per_shape + located + prior, prior });
         }
 
         // Second look: the shortlist, point by point and with warping.
@@ -921,7 +1084,7 @@ impl<'a> Decoder<'a> {
             k.path(passes, &mut w);
             let f = fit(t.inv_energy, &sums(&t, &w), limit, ratio);
             let shape = if self.warp_band > 0 { warped_distance(&t, &w, &f, self.warp_band) } else { f.unexplained };
-            e.cost = shape * per_shape + e.prior;
+            e.cost = shape * per_shape + place.as_ref().map_or(0.0, |p| p.cost(&w, self.location_warp)) + e.prior;
         }
         for i in 1..used {
             let mut j = i;

@@ -18,10 +18,15 @@ for c in out[..n].iter().flatten() {
 something: a gap of 1 is a factor of e. `ideal_path` gives a word's key centres, for drawing it
 on a screen. `normalize` and `resample` are the helpers the decoder uses on traces.
 
+**With a keyboard on screen** (the dongle's Cardputer draws one, and a dot the wrist moves over
+it), `Decoder::on_screen` takes the trace in the keyboard's own frame: key widths, x right from
+`q`'s centre, y up from the home row (`key_centre`; `KEYBOARD` is its edges). Then where the trace
+runs counts as well as its shape: SHARK2's location channel (below).
+
 ## How it works
 
-There is no keyboard on screen, so the trace's position and size carry no information; only its
-shape does.
+Over an imaginary keyboard the trace's position and size carry no information; only its shape
+does (steps 1–5). Over one on screen, its position does too (step 6).
 
 1. **Trace preparation.** The trace is smoothed (a 5-sample moving average) and resampled to 32
    points spaced evenly along its length. It is then centred and scaled to unit RMS radius.
@@ -46,10 +51,19 @@ shape does.
    since a hand never stops dead on a key. It is refitted and compared by banded dynamic time
    warping, which forgives an overshoot or a key missed along the path. The warping is worth
    about 25 points of top-1 accuracy over lockstep comparison.
+6. **Location (`on_screen` only).** The trace is resampled where it is, not normalized, and each
+   shortlisted word's path is laid on it as drawn: the cost is the mean squared distance between
+   them beyond a 0.15-key tunnel (aiming is never exact), the ends weighing three times the
+   middle (a stroke starts on its first key and stops on its last), over a variance of 0.15 key²,
+   warped by up to 3 points as the shape is. It is added to the shape cost and the prior. In the
+   first look it comes from the start, middle and end alone, and a word whose first or last key is
+   over 2 keys from the trace's start or end is never laid out: that gate replaces the triangle
+   gates, which cost accuracy here. The fit's squash is held to 0.8–1.2 and its turn to 8°, since
+   the keyboard's shape is seen.
 
-**Taps.** A trace shorter than `tap_length` (0.3, in the trace's own units: degrees) is a tap,
-not a swipe. It returns the lexicon's one-letter words (`a`, `i`) in frequency order. Two-key
-words are swiped like any other.
+**Taps.** A trace shorter than `tap_length` (0.3, in the trace's own units: key widths from the
+dongle) is a tap, not a swipe. It returns the lexicon's one-letter words (`a`, `i`) in frequency
+order. Two-key words are swiped like any other.
 
 ## Accuracy (synthetic traces)
 
@@ -90,17 +104,39 @@ Results are top-1 / top-3, in %:
 | medium | 54.7 / 71.3 | 47.5 / 62.9 | 56.7 / 66.7 |
 | high   | 35.3 / 52.0 | 29.4 / 44.1 | 20.0 / 26.7 |
 
-The "none" row is the ceiling set by ambiguity alone. Words whose paths have the same shape
+The "none" row is the ceiling set by ambiguity alone (over an imaginary keyboard). Words whose paths have the same shape
 cannot be told apart without knowing where the keyboard is: all two-key words on one row (`we`,
 `to`, `as`, `up`) are the same horizontal stroke, and `it`/`of`/`is`/`or` are nearly so. In those
 cases the prior picks the more frequent word. How well real air-swiping matches any of these
 levels is unknown until it is tried on the band. An imagined keyboard probably means more aim
 error than "low".
 
+### Over a keyboard on screen
+
+`synth_on_screen` (tests/common) draws the same strokes in the keyboard's own frame. On top of
+each level's aim error, jitter, overshoot and rounding, the whole stroke is offset (σ 0.1 / 0.2 /
+0.3 keys), turned (up to 2 / 4 / 6°) and scaled (each axis up to 5 / 10 / 15%) about its start,
+drifts up to 0.05 / 0.1 / 0.2 keys a second (the hand steers the dot it sees, so drift doesn't
+pile up as over an imagined keyboard), and is held inside the keyboard's edges as the dongle holds
+its dot. `cargo test --test accuracy -- --nocapture` prints both columns. Top-1 / top-3, in %,
+shape alone (`Decoder::new`, as before) → with location (`Decoder::on_screen`):
+
+| noise  | common                    | rarer                     | dev                       |
+|--------|---------------------------|---------------------------|---------------------------|
+| low    | 78.0 / 89.0 → 95.0 / 100  | 74.2 / 85.6 → 93.6 / 99.0 | 76.7 / 86.7 → 93.3 / 100  |
+| medium | 57.0 / 72.3 → 80.0 / 91.3 | 57.2 / 68.9 → 77.9 / 91.3 | 50.0 / 73.3 → 66.7 / 86.7 |
+| high   | 36.7 / 53.3 → 54.0 / 74.3 | 35.1 / 48.8 → 50.2 / 70.9 | 23.3 / 36.7 → 46.7 / 63.3 |
+
+Most of the gain is in short words, whose shapes are shared (`we`/`to`/`op`, `in`/`on`/`no`): their
+places are not. Lockstep location (no warping) is 3–4 points lower at medium noise; the knobs
+(variance 0.1–0.3, tunnel 0–0.25, end weight 1–5) are within a point or two of each other.
+
 ## Speed and memory
 
 **Host:** 75 ns per lexicon word, or 0.75 ms per decode for the 10,027-word lexicon (Apple
-silicon, release build; `cargo run --release --example bench`).
+silicon, release build; `cargo run --release --example bench`). On screen, with location, about
+0.8 times that (0.66 against 0.80 ms in one run): its ends gate drops more words before they are
+laid out than its warping costs the shortlist, so the S3 estimate below is, if anything, high.
 
 **ESP32-S3 (estimated, not measured).** The estimate counts instructions in the Xtensa build
 (`cargo +esp build --target xtensa-esp32s3-none-elf -Zbuild-std=core`, read with objdump). It
@@ -132,7 +168,8 @@ cycles.
 **Memory:**
 
 - **Heap:** none. `tests/alloc.rs` counts allocations during `decode` and asserts there are none.
-- **Stack:** about 6 KB. `decode`'s frame is 5,344 bytes, from the Xtensa `entry` instruction,
+- **Stack:** about 6 KB (with location up to 1 KB more: the trace where it is, its weights,
+  and the location warp's two rows). `decode`'s frame is 5,344 bytes, from the Xtensa `entry` instruction,
   plus 592 bytes for the trace setup. Run it on a task with at least 8 KB of stack. Most of that
   is the 128-entry shortlist (2 KB) and the trace in three forms (1.3 KB).
 - **Flash:** about 20 KB of code, plus the 76 KB lexicon, which is read in place.
@@ -158,8 +195,19 @@ them from the environment, e.g. `FREQ_WEIGHT=0.8 cargo run --release --example b
 | `mid_gate` | 0.5 | gate tolerance for the triangle's third point; ∞ turns it off |
 | `rounding` | 0.06 | corner rounding of paths (σ as a share of path length) |
 
+| `location` | false | the trace is in the keyboard's frame: the location channel (`on_screen` sets it) |
+| `location_variance` | 0.15 | σ² of the location cost (key widths²) |
+| `location_tunnel` | 0.15 | distances within this (key widths) are free |
+| `location_ends` | 2.0 | the ends weigh 1 + this, the middle 1 |
+| `location_gate` | 2.0 | first and last keys at most this far from the trace's ends; ∞ turns it off |
+| `location_warp` | 3 | how far the location comparison may warp, in points of 32 |
+
+`Decoder::on_screen` also sets `y_squash` to [0.8, 1.2], `max_rotation` to 8° and `gate` to 180
+(the triangle gates off). The bench reads LOC_VAR, LOC_TUNNEL, LOC_ENDS, LOC_GATE and LOC_WARP.
+
 The consts are `POINTS` (32), `SHORTLIST` (128, which sizes the stack array), `MAX_KEYS` (24),
-`GATE_REACH` (0.25), `GATE_KEYS` (1.5) and `ROW_PITCH` (1.0).
+`GATE_REACH` (0.25), `GATE_KEYS` (1.5), `ROW_PITCH` (1.0), `KEYBOARD` and the location knobs'
+defaults (`LOCATION_VARIANCE`, `LOCATION_TUNNEL`, `LOCATION_ENDS`, `LOCATION_GATE`, `LOCATION_WARP`).
 
 ## Known weaknesses
 
@@ -173,12 +221,16 @@ The consts are `POINTS` (32), `SHORTLIST` (128, which sizes the stack array), `M
   fit. Widening either raises the confusion between words.
 - **The gates are heuristics.** On a badly drawn trace (a long overshoot, or a stroke that ends
   somewhere else), they can drop the right word before it is scored.
-- **No location channel, no language model.** A word is chosen alone, with no context.
+- **No language model.** A word is chosen alone, with no context.
+- **Location trusts the keyboard on screen.** A trace drawn while the keyboard isn't looked at
+  (or the dot far from the hand's idea of it) is penalised for where it runs; the ends gate can
+  then drop the right word outright. `Decoder::new` is the shape-only decoder for that case.
 
 ## Credits and prior art
 
 - **SHARK2:** Kristensson & Zhai, *SHARK2: A Large Vocabulary Shorthand Writing System for
-  Pen-based Computers*, UIST 2004. This crate uses the shape channel and the frequency prior.
+  Pen-based Computers*, UIST 2004. This crate uses the shape channel, the frequency prior, and
+  (on screen) the location channel, with a soft tunnel and warping of its own.
 - **The $1 recognizer:** Wobbrock, Wilson & Li, UIST 2007. This crate uses its resample,
   translate and scale normalisation.
 - **FlorisBoard's `StatisticalGlideTypingClassifier`** (Apache-2.0): its pruning by start and end
@@ -208,6 +260,13 @@ frequent first.
 cargo test                                   # unit, API, accuracy floors, no-allocation
 cargo test --test accuracy -- --nocapture    # with the accuracy table
 cargo run --release --example bench          # accuracy + speed; MISSES=1 lists the misses
+cargo run --release --example replay -- dongle.log   # the dongle's logged swipes, decoded again
 ```
+
+The dongle logs each swiped word's trace as `SWIPE trace <i>: x,y x,y ...` lines (50 points each,
+key widths, the keyboard's frame), then its result as `SWIPE: <word score>, ... in <n> ms`. The
+replay example decodes every logged trace again with `Decoder::on_screen` (AIR=1: shape only, for
+traces from before the keyboard was on screen, which are in degrees) and prints the dongle's own
+result under each; `logged_traces` in tests/common reads them.
 
 `make test-rust` at the repo root runs `cargo test` here too.

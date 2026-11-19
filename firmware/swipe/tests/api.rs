@@ -141,3 +141,45 @@ fn the_lexicon_is_clean() {
         assert!(LEXICON.lines().any(|l| l == w), "{w} missing");
     }
 }
+
+/// A word's ideal path densely, in the keyboard's own frame (a keyboard on screen).
+fn on_keys(word: &str) -> Vec<[f32; 2]> {
+    let mut keys = [[0.0; 2]; 32];
+    let n = ideal_path(word, &mut keys);
+    let mut dense = vec![[0.0; 2]; 100];
+    resample(&keys[..n], &mut dense);
+    dense
+}
+
+#[test]
+fn location_tells_apart_what_shape_cannot() {
+    let (shape, located) = (Decoder::new(LEXICON), Decoder::on_screen(LEXICON));
+    let mut shape_right = 0;
+    // One row's two-key strokes, and near-twins: the same shape in different places.
+    let list = ["we", "to", "op", "as", "up", "it", "or", "is", "of", "in", "on", "no", "go", "my", "be", "he"];
+    for word in list {
+        let trace = on_keys(word);
+        let mut out = [None; 3];
+        let n = located.decode(&trace, &mut out);
+        assert_eq!(out[0].map(|c| c.word), Some(word), "{word}: {:?}", words(&out, n));
+        let n = shape.decode(&trace, &mut out);
+        if n > 0 && out[0].unwrap().word == word { shape_right += 1 }
+    }
+    assert!(shape_right < list.len(), "shape alone got them all: the test shows nothing");
+}
+
+#[test]
+fn logged_traces_replay() {
+    let d = Decoder::on_screen(LEXICON);
+    let mut rng = common::Rng::new(9);
+    let traces: Vec<_> = ["people", "keyboard", "the", "refactor"].iter().map(|w| common::synth_on_screen(w, &mut rng, &common::SCREEN_LEVELS[0])).collect();
+    let log: String = traces.iter().map(|t| format!("I (1) bandit::controller: SWIPE: something else\n{}", common::log_lines(t))).collect();
+    let back = common::logged_traces(&log);
+    assert_eq!(back.len(), traces.len());
+    for (logged, trace) in back.iter().zip(&traces) {
+        assert_eq!(logged.len(), trace.len());
+        let (mut a, mut b) = ([None; 3], [None; 3]);
+        let (na, nb) = (d.decode(trace, &mut a), d.decode(logged, &mut b));
+        assert_eq!(words(&a, na), words(&b, nb));
+    }
+}
