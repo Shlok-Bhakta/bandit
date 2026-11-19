@@ -82,11 +82,12 @@ const FLICK_RATE: f64 = 150.0;
 const FLICK_DOMINANCE: f64 = 1.8;
 /// In a profile with flicks, a pinch's first dial steps wait this long (s) before they're sent: a
 /// flick starts as a fast turn, whose first degrees made a volume step before the flick was seen
-/// (switching devices nudged the volume, which also unmutes a Mac). A flick meanwhile drops them;
-/// after it, the dial is the flick's this long (s): the turn's tail, which reached the new device.
-/// (0.25 s and the dial the flick's for the rest of the pinch lost whole volume turns.)
+/// (switching devices nudged the volume, which also unmutes a Mac). A flick meanwhile drops them,
+/// and the rest of that pinch doesn't turn the dial: the band often holds the pinch a second or two
+/// after the fingers part on a flick. (0.25 s lost whole volume turns to flicks.)
 const DIAL_SETTLE: f64 = 0.15;
-const FLICK_QUIET: f64 = 0.6;
+/// The band reports a pinch's start twice (`press`, `buttonPress`) this close (s) at most.
+const PRESS_TWICE: f64 = 0.25;
 /// A light tick on the band for each dial step that did something, so the dial feels like a knob
 /// with detents (its shortest pulse, gently).
 const DIAL_TICK: bandit_profiles::Pulse = bandit_profiles::Pulse { at_ms: 0, ms: 20, strength: 35 };
@@ -138,7 +139,7 @@ struct Pointer {
 }
 
 /// What the pinch held now has been used for: the dial or flicks, never both (a flick's start and
-/// the hand coming back both turn the dial). Flicked: when (the dial is the flick's for a moment).
+/// the hand coming back both turn the dial). Flicked: when.
 #[derive(Clone, Copy, Default, PartialEq)]
 enum PinchUse { #[default] Open, Dial, Flicked(f64) }
 
@@ -537,8 +538,8 @@ impl<'a> Controller<'a> {
                 if let Some(active) = &active { self.band_events(&message, active, now); }
                 if message.finger == "index" && !message.synthetic {
                     if message.action == "press" || message.derived_action == "buttonPress" {
-                        // A press long after the last (whose release was lost) starts afresh too.
-                        if self.pinch_down.is_none_or(|at| now - at >= HOLD_LOST) {
+                        // A press after the last one's lost release starts afresh too.
+                        if self.pinch_down.is_none_or(|at| now - at >= PRESS_TWICE) {
                             self.flicks = Flicks::default();
                             self.pinch_use = PinchUse::Open;
                             self.pinch_down = Some(now);
@@ -548,8 +549,7 @@ impl<'a> Controller<'a> {
                         self.end_switcher();
                         // A turn let go of before it settled is still a turn.
                         if let Some((steps, _)) = self.dial_pending.take() { self.dial(steps, now); }
-                        // A flick's tail can outlast the pinch.
-                        if !matches!(self.pinch_use, PinchUse::Flicked(_)) { self.pinch_use = PinchUse::Open; }
+                        self.pinch_use = PinchUse::Open;
                     }
                 }
                 if message.finger == "index" && !message.synthetic {
@@ -669,12 +669,10 @@ impl<'a> Controller<'a> {
                 let delta = if hand == Some(Hand::Left) { -delta } else { delta };
                 let step = self.knob.turn(delta, now);
                 if step == 0 { return; }
-                // Just after a flick: the flick's turn.
+                // A pinch that flicked: its turns are the flick's.
                 if let PinchUse::Flicked(at) = self.pinch_use {
-                    if now - at < FLICK_QUIET {
-                        info!("DIAL: {step:+} dropped {:.0} ms after a flick", (now - at) * 1e3);
-                        return;
-                    }
+                    info!("DIAL: {step:+} dropped {:.0} ms after a flick", (now - at) * 1e3);
+                    return;
                 }
                 if let Some(hold) = self.hold.as_mut() { hold.1 = true; }
                 let flicks = active.as_ref().is_some_and(|a| a.profile().flicks(a.kind.host_kind()));
