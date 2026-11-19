@@ -56,6 +56,72 @@ fn lerp(a: [f32; 2], b: [f32; 2], t: f32) -> [f32; 2] { [a[0] + (b[0] - a[0]) * 
 
 /// A trace of `word` as the band would report it: degrees, ~100 Hz, anywhere, any size.
 pub fn synth(word: &str, rng: &mut Rng, noise: &Noise) -> Vec<[f32; 2]> {
+    let out = stroke(word, rng, noise);
+    // Into the wrist's frame: squash, rotate, scale to 5–40° wide, place anywhere; then drift and jitter.
+    let squash = rng.range(0.5, 1.0);
+    let rot = rng.range(-15.0f32, 15.0).to_radians();
+    let scale = rng.range(5.0, 40.0) / 10.0; // degrees per key width (the keyboard is ~10 keys wide)
+    let origin = [rng.range(-60.0, 60.0), rng.range(-30.0, 30.0)];
+    let da = rng.range(0.0, 6.3);
+    let drift = rng.range(0.0, noise.drift);
+    let (dvx, dvy) = (drift * da.cos(), drift * da.sin());
+    let (c, sn) = (rot.cos(), rot.sin());
+    out.iter()
+        .map(|&(p, t)| {
+            let (x, y) = (p[0] + dvx * t + noise.jitter * rng.gauss(), (p[1] + dvy * t + noise.jitter * rng.gauss()) * squash);
+            [origin[0] + scale * (c * x - sn * y), origin[1] + scale * (sn * x + c * y)]
+        })
+        .collect()
+}
+
+/// How a trace drawn over a keyboard on screen (the hand following a dot) misses: the stroke's
+/// noise, then the gyro's frame against the hand's, about where the stroke starts.
+#[derive(Clone, Copy, Debug)]
+pub struct OnScreen {
+    pub noise: Noise,
+    /// Where the whole stroke sits off (σ per axis, key widths): the dot aimed a little off the first key.
+    pub offset: f32,
+    /// Most the stroke is turned (degrees, either way), and scaled (each axis, a share either way).
+    pub turn: f32,
+    pub scale: f32,
+    /// Most drift (key widths per second): the hand steers the dot it sees, so only what it is
+    /// slow to correct, unlike `Noise::drift` (which this replaces).
+    pub drift: f32,
+}
+
+pub const SCREEN_LEVELS: [OnScreen; 3] = [
+    OnScreen { noise: LEVELS[0], offset: 0.1, turn: 2.0, scale: 0.05, drift: 0.05 },
+    OnScreen { noise: LEVELS[1], offset: 0.2, turn: 4.0, scale: 0.1, drift: 0.1 },
+    OnScreen { noise: LEVELS[2], offset: 0.3, turn: 6.0, scale: 0.15, drift: 0.2 },
+];
+
+/// A trace of `word` over a keyboard on screen, in its frame (key widths, as `key_centre`), and
+/// kept inside it ([`swipe::KEYBOARD`]) as the dongle keeps its dot.
+pub fn synth_on_screen(word: &str, rng: &mut Rng, level: &OnScreen) -> Vec<[f32; 2]> {
+    let noise = &level.noise;
+    let out = stroke(word, rng, noise);
+    let start = out.first().map_or([0.0; 2], |p| p.0);
+    let turn = rng.range(-level.turn, level.turn).to_radians();
+    let (sx, sy) = (1.0 + rng.range(-level.scale, level.scale), 1.0 + rng.range(-level.scale, level.scale));
+    let offset = [level.offset * rng.gauss(), level.offset * rng.gauss()];
+    let da = rng.range(0.0, 6.3);
+    let drift = rng.range(0.0, level.drift);
+    let (dvx, dvy) = (drift * da.cos(), drift * da.sin());
+    let (c, sn) = (turn.cos(), turn.sin());
+    let [lo, hi] = swipe::KEYBOARD;
+    out.iter()
+        .map(|&(p, t)| {
+            let (x, y) = ((p[0] - start[0]) * sx, (p[1] - start[1]) * sy);
+            let (x, y) = (c * x - sn * y + start[0] + offset[0], sn * x + c * y + start[1] + offset[1]);
+            let (x, y) = (x + dvx * t + noise.jitter * rng.gauss(), y + dvy * t + noise.jitter * rng.gauss());
+            [x.clamp(lo[0], hi[0]), y.clamp(lo[1], hi[1])]
+        })
+        .collect()
+}
+
+/// A word's stroke in key widths, as the hand draws it: keys missed, overshot, corners cut, at an
+/// uneven speed; each point with its time (s).
+fn stroke(word: &str, rng: &mut Rng, noise: &Noise) -> Vec<([f32; 2], f32)> {
     let mut keys = [[0.0; 2]; 64];
     let n = ideal_path(word, &mut keys);
     let mut pts: Vec<[f32; 2]> = keys[..n].iter().map(|k| [k[0] + noise.aim * rng.gauss(), k[1] + noise.aim * rng.gauss()]).collect();
@@ -110,22 +176,7 @@ pub fn synth(word: &str, rng: &mut Rng, noise: &Noise) -> Vec<[f32; 2]> {
         s = (s + v * dt).min(total);
         t += dt;
     }
-
-    // Into the wrist's frame: squash, rotate, scale to 5–40° wide, place anywhere; then drift and jitter.
-    let squash = rng.range(0.5, 1.0);
-    let rot = rng.range(-15.0f32, 15.0).to_radians();
-    let scale = rng.range(5.0, 40.0) / 10.0; // degrees per key width (the keyboard is ~10 keys wide)
-    let origin = [rng.range(-60.0, 60.0), rng.range(-30.0, 30.0)];
-    let da = rng.range(0.0, 6.3);
-    let drift = rng.range(0.0, noise.drift);
-    let (dvx, dvy) = (drift * da.cos(), drift * da.sin());
-    let (c, sn) = (rot.cos(), rot.sin());
-    out.iter()
-        .map(|&(p, t)| {
-            let (x, y) = (p[0] + dvx * t + noise.jitter * rng.gauss(), (p[1] + dvy * t + noise.jitter * rng.gauss()) * squash);
-            [origin[0] + scale * (c * x - sn * y), origin[1] + scale * (sn * x + c * y)]
-        })
-        .collect()
+    out
 }
 
 /// The words measured: the 300 most common that are swiped (two keys or more), and every 12th of
@@ -152,11 +203,21 @@ pub fn evaluate<'a>(decoder: &swipe::Decoder<'a>, words: &[&str], noise: &Noise,
 
 /// Top-1 and top-`k` accuracy (k at most 256).
 pub fn evaluate_k<'a>(decoder: &swipe::Decoder<'a>, words: &[&str], noise: &Noise, seed: u64, k: usize) -> (f32, f32, Vec<(String, Vec<&'a str>)>) {
+    evaluate_by(decoder, words, seed, k, |w, rng| synth(w, rng, noise))
+}
+
+/// The same for traces over a keyboard on screen (`synth_on_screen`).
+pub fn evaluate_on_screen<'a>(decoder: &swipe::Decoder<'a>, words: &[&str], level: &OnScreen, seed: u64, k: usize) -> (f32, f32, Vec<(String, Vec<&'a str>)>) {
+    evaluate_by(decoder, words, seed, k, |w, rng| synth_on_screen(w, rng, level))
+}
+
+/// Top-1 and top-`k` accuracy over traces drawn by `draw`.
+pub fn evaluate_by<'a>(decoder: &swipe::Decoder<'a>, words: &[&str], seed: u64, k: usize, draw: impl Fn(&str, &mut Rng) -> Vec<[f32; 2]>) -> (f32, f32, Vec<(String, Vec<&'a str>)>) {
     let mut rng = Rng::new(seed);
     let (mut top1, mut top3) = (0, 0);
     let mut misses = Vec::new();
     for &w in words {
-        let trace = synth(w, &mut rng, noise);
+        let trace = draw(w, &mut rng);
         let mut out = [None; 256];
         let n = decoder.decode(&trace, &mut out[..k]);
         let got: Vec<&str> = out[..n].iter().map(|c| c.unwrap().word).collect();
@@ -165,4 +226,33 @@ pub fn evaluate_k<'a>(decoder: &swipe::Decoder<'a>, words: &[&str], noise: &Nois
     }
     let n = words.len() as f32;
     (top1 as f32 / n, top3 as f32 / n, misses)
+}
+
+/// The traces in a dongle's log: its `SWIPE trace <i>: x,y x,y ...` lines (any prefix before
+/// them, other lines skipped), chunk 0 starting each trace. The firmware logs them in the
+/// keyboard's frame (key widths) since the keyboard went on screen; before, in degrees.
+pub fn logged_traces(log: &str) -> Vec<Vec<[f32; 2]>> {
+    let mut traces: Vec<Vec<[f32; 2]>> = Vec::new();
+    for line in log.lines() {
+        let Some(rest) = line.split("SWIPE trace ").nth(1) else { continue };
+        let Some((index, points)) = rest.split_once(": ") else { continue };
+        let Ok(index) = index.trim().parse::<usize>() else { continue };
+        if index == 0 || traces.is_empty() { traces.push(Vec::new()) }
+        let trace = traces.last_mut().unwrap();
+        for pair in points.split_whitespace() {
+            let Some((x, y)) = pair.split_once(',') else { continue };
+            if let (Ok(x), Ok(y)) = (x.parse(), y.parse()) { trace.push([x, y]) }
+        }
+    }
+    traces
+}
+
+/// A trace as the firmware logs it (controller.rs `decode_swipe`): 50 points a line, two decimals.
+pub fn log_lines(trace: &[[f32; 2]]) -> String {
+    let mut log = String::new();
+    for (i, chunk) in trace.chunks(50).enumerate() {
+        let points: Vec<String> = chunk.iter().map(|[x, y]| format!("{x:.2},{y:.2}")).collect();
+        log += &format!("I (123456) bandit::controller: SWIPE trace {i}: {}\n", points.join(" "));
+    }
+    log
 }

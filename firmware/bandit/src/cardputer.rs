@@ -35,6 +35,8 @@ use u8g2_fonts::{fonts, FontRenderer};
 use crate::control;
 use crate::remote::{keys, Action, Alert, Kind, MediaKey, Remote};
 
+pub mod pad;
+
 // ---- what the band just did, for the screen (the controller says) ----
 
 /// The letter menu is waiting for a letter (the controller says): the screen lists them.
@@ -196,6 +198,7 @@ pub fn start(remote: Remote) {
         });
         let led = Led::new(pins.gpio21).map_err(|error| warn!("CARDPUTER: no LED ({error})")).ok();
         info!("CARDPUTER: screen, keyboard{}{} ready", if battery.is_some() { ", battery" } else { "" }, if led.is_some() { ", LED" } else { "" });
+        pad::has_screen();
         let mut ui = Ui::new(remote, display, keyboard, int, battery, led);
         ui.run();
     });
@@ -262,19 +265,40 @@ fn rgb565(color: u32) -> [u8; 2] {
     value.to_be_bytes()
 }
 
-/// One band of the screen, from row `top`: drawing anywhere on the screen lands only here.
+/// One band of the screen, from row `top` (or any window of it that fits, `window`): drawing
+/// anywhere on the screen lands only here.
 struct Frame {
     pixels: Vec<u8>,
     top: i32,
+    left: i32,
+    width: i32,
+    rows: i32,
     palette: [[u8; 2]; 16],
 }
 
 impl Frame {
     fn new() -> Self {
-        let mut frame = Frame { pixels: vec![0; WIDTH * BAND / 2], top: 0, palette: [[0; 2]; 16] };
+        let mut frame = Frame { pixels: vec![0; WIDTH * BAND / 2], top: 0, left: 0, width: WIDTH as i32, rows: BAND as i32, palette: [[0; 2]; 16] };
         frame.set_accent(0x6094ff);
         frame
     }
+
+    /// The band of rows from `top`, the screen's width.
+    fn band(&mut self, top: i32) { self.window(0, top, WIDTH as i32, BAND as i32); }
+
+    /// A window `width` (even) by `rows` from (left, top), at most a band's pixels.
+    fn window(&mut self, left: i32, top: i32, width: i32, rows: i32) {
+        debug_assert!(width % 2 == 0 && left % 2 == 0 && (width * rows) as usize <= WIDTH * BAND);
+        (self.left, self.top, self.width, self.rows) = (left, top, width, rows);
+    }
+
+    /// Whether any of this rectangle is in the window.
+    fn visible(&self, x: i32, y: i32, w: i32, h: i32) -> bool {
+        x < self.left + self.width && x + w > self.left && y < self.top + self.rows && y + h > self.top
+    }
+
+    /// The window's pixels, row by row.
+    fn used(&self) -> &[u8] { &self.pixels[..(self.width * self.rows / 2) as usize] }
 
     fn set_accent(&mut self, accent: u32) {
         let mut colors = BASE;
@@ -286,19 +310,22 @@ impl Frame {
         for (slot, color) in self.palette.iter_mut().zip(colors) { *slot = rgb565(color); }
     }
 
-    fn clear(&mut self, ink: Ink) { self.pixels.fill(ink.0 << 4 | ink.0); }
+    fn clear(&mut self, ink: Ink) {
+        let used = (self.width * self.rows / 2) as usize;
+        self.pixels[..used].fill(ink.0 << 4 | ink.0);
+    }
 
     fn set(&mut self, x: i32, y: i32, ink: Ink) {
-        let y = y - self.top;
-        if x < 0 || y < 0 || x >= WIDTH as i32 || y >= BAND as i32 { return; }
-        let index = y as usize * (WIDTH / 2) + x as usize / 2;
+        let (x, y) = (x - self.left, y - self.top);
+        if x < 0 || y < 0 || x >= self.width || y >= self.rows { return; }
+        let index = (y * self.width + x) as usize / 2;
         let byte = &mut self.pixels[index];
         *byte = if x % 2 == 0 { (*byte & 0x0f) | ink.0 << 4 } else { (*byte & 0xf0) | ink.0 };
     }
 
     fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, ink: Ink) {
-        for row in y.max(self.top)..(y + h).min(self.top + BAND as i32) {
-            for column in x.max(0)..(x + w).min(WIDTH as i32) { self.set(column, row, ink); }
+        for row in y.max(self.top)..(y + h).min(self.top + self.rows) {
+            for column in x.max(self.left)..(x + w).min(self.left + self.width) { self.set(column, row, ink); }
         }
     }
 
@@ -458,9 +485,12 @@ impl<'d> Display<'d> {
     }
 
     /// Starts writing rows `from` to `to` (exclusive): the bands follow, top first (`send`).
-    fn begin(&mut self, from: u16, to: u16) -> anyhow::Result<()> {
-        let (x0, x1) = (COL_START, COL_START + WIDTH as u16 - 1);
-        let (y0, y1) = (ROW_START + from, ROW_START + to - 1);
+    fn begin(&mut self, from: u16, to: u16) -> anyhow::Result<()> { self.begin_window(0, from, WIDTH as u16, to - from) }
+
+    /// Starts writing a window `width` by `rows` from (left, top): a frame's window follows.
+    fn begin_window(&mut self, left: u16, top: u16, width: u16, rows: u16) -> anyhow::Result<()> {
+        let (x0, x1) = (COL_START + left, COL_START + left + width - 1);
+        let (y0, y1) = (ROW_START + top, ROW_START + top + rows - 1);
         self.command(0x2A, &[(x0 >> 8) as u8, x0 as u8, (x1 >> 8) as u8, x1 as u8])?;
         self.command(0x2B, &[(y0 >> 8) as u8, y0 as u8, (y1 >> 8) as u8, y1 as u8])?;
         self.command(0x2C, &[])?;
@@ -469,7 +499,7 @@ impl<'d> Display<'d> {
     }
 
     fn send(&mut self, frame: &Frame) -> anyhow::Result<()> {
-        for strip in frame.pixels.chunks(WIDTH / 2 * STRIP) {
+        for strip in frame.used().chunks(WIDTH / 2 * STRIP) {
             let mut out = 0;
             for byte in strip {
                 for nibble in [byte >> 4, byte & 0x0f] {
@@ -673,6 +703,9 @@ struct View {
     palm_roll: Option<i32>,
     /// An animation frame (the live dot breathing, the search dots), while one runs.
     tick: u32,
+    /// Swipe typing's keyboard, over the home screen while it shows (`pad`): the last word's
+    /// guesses and the one typed. Its dot and trail are drawn as they move, not from here.
+    pad: Option<(Vec<&'static str>, usize)>,
 }
 
 struct Ui<'d> {
@@ -698,6 +731,7 @@ struct Ui<'d> {
     /// The last five minutes' battery readings, oldest first, and whether it's on a charger.
     trend: std::collections::VecDeque<f32>,
     rising: bool,
+    pad: pad::Pad,
 }
 
 /// Battery readings in the charging trend (every 10 s: five minutes).
@@ -715,7 +749,7 @@ impl<'d> Ui<'d> {
            battery: Option<Battery<'d>>, led: Option<Led<'d>>) -> Self {
         Ui { remote, display, frame: Frame::new(), keyboard, int, battery, led, screen: Screen::Home, toast: None, millivolts: None, last: None,
              touched: Instant::now(), dark: false, signal: Signal::default(), logged: Instant::now(),
-             battery_logged: Instant::now(), trend: Default::default(), rising: false }
+             battery_logged: Instant::now(), trend: Default::default(), rising: false, pad: Default::default() }
     }
 
     fn run(&mut self) {
@@ -736,6 +770,8 @@ impl<'d> Ui<'d> {
             if unsafe { esp_idf_svc::sys::gpio_get_level(0) } == 0 { self.wake(); }
             // The letter menu: a glance at the letters, so it lights the screen while it waits.
             if MENU_OPEN.load(Ordering::Relaxed) || CHAIN.lock().unwrap().is_some() { self.wake(); }
+            // Swipe typing's dot moving: the keyboard is being used.
+            if self.pad.stirred() { self.wake(); }
             // Twice a second while it's watched (the signal screen, `SIGNAL on`), else for the bars.
             if Instant::now() >= next_signal {
                 let watched = self.screen == Screen::Signal || control::SIGNAL_LOG.load(Ordering::Relaxed);
@@ -757,12 +793,20 @@ impl<'d> Ui<'d> {
                 continue;
             }
             let view = self.view(started.elapsed());
-            if self.last.as_ref() != Some(&view) {
-                // Only the animation moved: it's all in the top band (the status bar).
-                let bands = match &self.last {
-                    Some(last) if View { tick: view.tick, band_rssi: view.band_rssi, ..last.clone() } == view => 0..1,
-                    _ => 0..HEIGHT / BAND,
-                };
+            // Only the animation moved: it's all in the top band (the status bar).
+            let bands = match &self.last {
+                Some(last) if *last == view => 0..0,
+                Some(last) if View { tick: view.tick, band_rssi: view.band_rssi, ..last.clone() } == view => 0..1,
+                _ => 0..HEIGHT / BAND,
+            };
+            // The keyboard's dot, trail and key under the dot, where they changed (and taken
+            // before a whole redraw, which then draws them).
+            if view.pad.is_none() {
+                self.pad.forget();
+            } else if let Err(error) = self.pad_step(&view, bands.end == HEIGHT / BAND) {
+                warn!("CARDPUTER: screen: {error}");
+            }
+            if !bands.is_empty() {
                 if let Err(error) = self.show(&view, bands) { warn!("CARDPUTER: screen: {error}"); }
                 self.last = Some(view);
             }
@@ -873,6 +917,7 @@ impl<'d> Ui<'d> {
                 .map(|(letter, action)| (letter.to_ascii_uppercase(), action_name(action))).collect()),
             chain: CHAIN.lock().unwrap().clone(),
             tick: if animating { (uptime.as_millis() / 500) as u32 } else { 0 },
+            pad: (self.screen == Screen::Home && !MENU_OPEN.load(Ordering::Relaxed) && CHAIN.lock().unwrap().is_none() && update.is_none()).then(pad::shown).flatten(),
         }
     }
 
@@ -1003,7 +1048,7 @@ impl<'d> Ui<'d> {
     fn show(&mut self, view: &View, bands: std::ops::Range<usize>) -> anyhow::Result<()> {
         self.display.begin((bands.start * BAND) as u16, (bands.end * BAND) as u16)?;
         for band in bands {
-            self.frame.top = (band * BAND) as i32;
+            self.frame.band((band * BAND) as i32);
             self.draw(view);
             self.display.send(&self.frame)?;
         }
@@ -1017,6 +1062,7 @@ impl<'d> Ui<'d> {
         self.status_bar(view);
         if view.menu.is_some() { return self.menu(view); }
         if view.chain.is_some() { return self.chain(view); }
+        if view.pad.is_some() { return self.draw_pad(view); }
         match view.screen {
             Screen::Help => return self.help(view),
             Screen::Signal => return self.signal(view),

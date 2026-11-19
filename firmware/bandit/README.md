@@ -40,6 +40,18 @@ It's recognised by its keyboard controller (a TCA8418 on G8/G9). Without one (a 
 Cardputer v1.1, whose keyboard is a plain matrix) the same firmware runs headless. The screen is
 drawn in five 27-row bands (3 KB, not a 16 KB frame), and only when what it shows changes.
 
+**Swipe typing's keyboard (experimental).** In a profile whose `middle.hold` is `swipe`, on a
+computer, while wrist motion streams (60 s after a word or a middle pinch), the home screen is a
+QWERTY keyboard with a dot the wrist moves over it like a mouse: 3.5° of turn a key, so the
+keyboard is 35° across and 10.5° high, and the dot stops at its edges (push past one and come back
+to recentre; after 2 s without motion it starts on G). Pinching the middle finger puts the pen
+down where the dot is and draws the trail; letting go types the word, the guesses below it (an
+index tap within 3 s types the next one). The word is decoded where the trace ran on the keyboard,
+not only by its shape (`firmware/swipe`'s location channel), and logged as `SWIPE trace` lines in
+key widths: `cargo run --release --example replay -- dongle.log` in firmware/swipe replays them.
+Only the dot, the trail's new segment and the key under the dot are redrawn as it moves, in small
+windows of the screen.
+
 ### Moving the dongle to another board
 
 The band and every paired host know the dongle by its Bluetooth address, and the owner key,
