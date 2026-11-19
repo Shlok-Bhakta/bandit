@@ -101,11 +101,11 @@ fn fingerprint(identity: &EnrollmentIdentity) -> String {
 /// it): off the path to connecting the band (its key exchanges and signatures take a while), and
 /// its stack is taken only while it runs. It used 10.7 KB (0.15.1).
 fn spawn_self_test() {
-    let spawned = memory::spawn_with(c"self-test", 12 * 1024, Some(1), || {
+    let spawned = memory::spawn_task(c"self-test", 12 * 1024, 1, || {
         if let Err(error) = self_test() { error!("SELF-TEST FAIL: {error}"); }
         info!("self-test: {} B of its stack unused", memory::own_stack_unused());
     });
-    if let Err(error) = spawned { warn!("Couldn't start the self-test: {error}"); }
+    if !spawned { warn!("Couldn't start the self-test"); }
 }
 
 /// band-core against its own simulated band (scheme 3, like this band's firmware), on this chip.
@@ -211,7 +211,7 @@ fn swipe_bench() -> String {
         }
         trace.push(keys[n - 1]);
         let started = Instant::now();
-        let decoded = memory::run_on(c"decode", controller::SWIPE_STACK, Some(1), || {
+        let decoded = memory::run_on(c"decode", controller::SWIPE_STACK, 1, || {
             let mut guesses = [None; 5];
             let decoder = if glanced { swipe::Decoder::glanced(controller::LEXICON) } else { swipe::Decoder::new(controller::LEXICON) };
             decoder.decode(&trace, &mut guesses);

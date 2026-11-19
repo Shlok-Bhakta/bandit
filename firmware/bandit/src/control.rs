@@ -383,9 +383,13 @@ impl Control {
             let handle = args.desc().conn_handle();
             // A profile upload's steps must run in the order they were written: one worker.
             if let Some(rest) = text.strip_prefix("profiles ") { return profiles::enqueue(rest.trim()); }
-            // Commands can block briefly (NVS, a key press): run them off the Bluetooth host task.
+            // Commands can block briefly (NVS, a key press): run them off the Bluetooth host task,
+            // each on a task of its own (a std thread each kept ~170 B for good: the app's `hello`
+            // after every status nudge was the heap's slow leak).
             let remote = commander.clone();
-            let _ = crate::memory::spawn(c"command", 6144, move || run(&remote, &text, Some(handle)));
+            if !crate::memory::spawn_task(c"command", 6144, 5, move || run(&remote, &text, Some(handle))) {
+                warn!("CONTROL: no room for a command's task");
+            }
         });
         let updater = Updater::start(update.clone());
         let _ = UPDATER.set(updater.clone());

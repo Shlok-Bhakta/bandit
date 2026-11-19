@@ -90,19 +90,67 @@ pub fn spawn_with<T: Send + 'static, F: FnOnce() -> T + Send + 'static>(name: &'
     spawned
 }
 
-/// Runs `f` on a thread of its own with `stack` bytes and waits for it: for deep work the calling
-/// task shouldn't keep stack for all the time (swipe decoding's ~10 KB on the band's task). None
-/// if the thread couldn't be made (no block that big free) or `f` panicked.
-pub fn run_on<T: Send, F: FnOnce() -> T + Send>(name: &'static std::ffi::CStr, stack: usize, priority: Option<u8>, f: F) -> Option<T> {
-    use esp_idf_svc::hal::task::thread::ThreadSpawnConfiguration;
-    std::thread::scope(|scope| {
-        let default = ThreadSpawnConfiguration::default();
-        let priority = priority.unwrap_or(default.priority);
-        let _ = ThreadSpawnConfiguration { name: Some(name), stack_size: stack, priority, ..default }.set();
-        let spawned = std::thread::Builder::new().stack_size(stack).spawn_scoped(scope, f);
-        let _ = ThreadSpawnConfiguration::default().set();
-        spawned.ok()?.join().ok()
-    })
+/// Runs `f` once on a FreeRTOS task of its own, with `stack` bytes, at `priority` (1-24): for what
+/// starts over and over (commands, swipe decoding). A std thread keeps ~170 B of the heap after it
+/// ends (its handle and parker: Rust's thread-exit cleanup never runs on ESP-IDF; `memory
+/// threads`), these nothing; but they aren't std threads, so `f` mustn't park or ask for
+/// `thread::current()` (blocking on a channel does). False if it couldn't start.
+pub fn spawn_task<F: FnOnce() + Send + 'static>(name: &'static std::ffi::CStr, stack: usize, priority: u8, f: F) -> bool {
+    unsafe extern "C" fn start<F: FnOnce()>(arg: *mut std::ffi::c_void) {
+        // SAFETY: `arg` is the Box `spawn_task` leaked for this task, taken back once.
+        let f = unsafe { Box::from_raw(arg as *mut F) };
+        f();
+        unsafe { sys::vTaskDelete(std::ptr::null_mut()) };
+    }
+    let arg = Box::into_raw(Box::new(f));
+    // SAFETY: the task takes `arg` back (or it's taken back here if there's no task).
+    let created = unsafe {
+        sys::xTaskCreatePinnedToCore(Some(start::<F>), name.as_ptr(), stack as u32, arg as *mut std::ffi::c_void, priority.into(),
+                                     std::ptr::null_mut(), NO_AFFINITY)
+    } == 1;
+    if !created { drop(unsafe { Box::from_raw(arg) }); }
+    created
+}
+
+/// `tskNO_AFFINITY`: either core.
+const NO_AFFINITY: i32 = 0x7FFF_FFFF;
+
+/// Runs `f` on a task of its own with `stack` bytes and waits for it: for deep work the calling
+/// task shouldn't keep stack for all the time (swipe decoding's ~11 KB on the band's task). None
+/// if the task couldn't be made (no block that big free).
+pub fn run_on<T: Send, F: FnOnce() -> T + Send>(name: &'static std::ffi::CStr, stack: usize, priority: u8, f: F) -> Option<T> {
+    let (mut f, mut result) = (Some(f), None);
+    run_job(name, stack, priority, &mut || result = f.take().map(|f| f())).then_some(())?;
+    result
+}
+
+/// `run_on`'s task, not generic (one copy of it): `job` runs there, and a semaphore says it's done.
+fn run_job(name: &'static std::ffi::CStr, stack: usize, priority: u8, job: &mut (dyn FnMut() + Send)) -> bool {
+    struct Job { job: *mut std::ffi::c_void, done: sys::QueueHandle_t }
+    unsafe extern "C" fn start(arg: *mut std::ffi::c_void) {
+        // SAFETY: `arg` is the `Job` on `run_job`'s stack, which waits for the semaphore; nothing
+        // of it is touched after the give.
+        unsafe {
+            let job = &*(arg as *const Job);
+            (*(job.job as *mut &mut (dyn FnMut() + Send)))();
+            sys::xQueueGenericSend(job.done, std::ptr::null(), 0, 0);
+            sys::vTaskDelete(std::ptr::null_mut());
+        }
+    }
+    // A binary semaphore (queueQUEUE_TYPE_BINARY_SEMAPHORE), not this task's notification: the
+    // band's executor waits on that.
+    let done = unsafe { sys::xQueueGenericCreate(1, 0, 3) };
+    if done.is_null() { return false; }
+    let mut job = job;
+    let job = Job { job: &mut job as *mut &mut (dyn FnMut() + Send) as *mut std::ffi::c_void, done };
+    // SAFETY: `job` outlives the task's use of it (the take below waits for its give).
+    let created = unsafe {
+        sys::xTaskCreatePinnedToCore(Some(start), name.as_ptr(), stack as u32, &job as *const Job as *mut std::ffi::c_void,
+                                     priority.into(), std::ptr::null_mut(), NO_AFFINITY)
+    } == 1;
+    if created { unsafe { sys::xQueueSemaphoreTake(done, u32::MAX) }; }
+    unsafe { sys::vQueueDelete(done) };
+    created
 }
 
 /// This task's stack left below the caller, in bytes: how deep the task runs here.
@@ -119,12 +167,14 @@ pub fn thread_test(n: u32) {
     let before = free();
     for _ in 0..n { let _ = spawn(c"t-spawn", 3072, || {}); settle(); }
     let spawned = free();
-    for _ in 0..n { let _ = run_on(c"t-run", 3072, None, || 1); settle(); }
+    for _ in 0..n { let _ = run_on(c"t-run", 3072, 1, || 1); settle(); }
+    let tasks = free();
+    for _ in 0..n { let _ = std::thread::scope(|s| s.spawn(|| 1).join()); settle(); }
     let ran = free();
     for _ in 0..n { let _ = spawn(c"t-join", 3072, || {}).map(|t| t.join()); settle(); }
     let joined = free();
-    log::info!("PROBE: threads {n}: detached {} B, run_on {} B, joined {} B", before as isize - spawned as isize,
-               spawned as isize - ran as isize, ran as isize - joined as isize);
+    log::info!("PROBE: threads {n}: detached {} B, run_on (tasks) {} B, scoped {} B, joined {} B", before as isize - spawned as isize,
+               spawned as isize - tasks as isize, tasks as isize - ran as isize, ran as isize - joined as isize);
 }
 
 /// Each heap region's free bytes and largest block, on the console (`memory regions`).

@@ -1097,7 +1097,7 @@ impl Controller<'_> {
         let started = std::time::Instant::now();
         let mut decoder = if glanced { swipe::Decoder::glanced(LEXICON) } else { swipe::Decoder::new(LEXICON) };
         decoder.prior = self.habits.prior();
-        let decoded = crate::memory::run_on(c"decode", SWIPE_STACK, Some(1), || {
+        let decoded = crate::memory::run_on(c"decode", SWIPE_STACK, 1, || {
             let mut guesses = [None; SWIPE_GUESSES];
             decoder.decode(&trace, &mut guesses);
             (guesses, crate::memory::own_stack_unused())
@@ -1135,7 +1135,7 @@ impl Controller<'_> {
     fn learn(&mut self, trace: &[[f32; 2]], word: &str) {
         let mut decoder = swipe::Decoder::new(LEXICON);
         decoder.prior = self.habits.prior();
-        let Some(fitted) = crate::memory::run_on(c"decode", SWIPE_STACK, Some(1), || decoder.measure(trace, word)).flatten() else { return };
+        let Some(fitted) = crate::memory::run_on(c"decode", SWIPE_STACK, 1, || decoder.measure(trace, word)).flatten() else { return };
         self.habits.learn(&fitted);
         if let Some(prior) = self.habits.prior() {
             info!("SWIPE: kept {word}: keys {:.2} trace units (+-{:.0}%), squash {:.2}, turn {:.0} degrees, from {:.0} words",
