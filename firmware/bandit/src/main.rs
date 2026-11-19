@@ -545,6 +545,7 @@ async fn run_band(client: &mut esp32_nimble::BLEClient, identity: &EnrollmentIde
     // Made now (its key pair takes a while), not once the band is waiting for it.
     // Wrist motion is off until a pinch hold needs it (the controller turns it on).
     let mut session = BandSession::new(Some(identity.clone()), None, false).with_scheme_guess(guess).without_motion();
+    info!("PROBE: keygen: {} B of stack left here, {} B never used", memory::stack_left(), memory::own_stack_unused());
     control::set_band_state("searching");
     let Some(address) = find_band(saved).await else { anyhow::bail!("stopped looking for the band (released, or forgetting its pairing)") };
     let mut timeline = Timeline::new();
@@ -620,8 +621,11 @@ async fn stream_session(channel: &coc::Channel, identity: &EnrollmentIdentity, r
     let now = || started.elapsed().as_secs_f64();
     let mut controller = Controller::new(remote);
     let request = Instant::now();
+    info!("PROBE: session: {} B of stack left here, {} B never used, controller {} B, session {} B", memory::stack_left(), memory::own_stack_unused(),
+          std::mem::size_of::<Controller>(), std::mem::size_of::<BandSession>());
     channel.send(&session.request()?)?;
     timeline.core += request.elapsed();
+    info!("PROBE: request: {} B never used", memory::own_stack_unused());
     info!("Sent RequestEncryption; running band-core as owner {}", fingerprint(identity));
 
     let mut next_battery = 0.0;
@@ -664,7 +668,10 @@ async fn stream_session(channel: &coc::Channel, identity: &EnrollmentIdentity, r
                 controller.battery_detail = session.battery_detail();
                 controller.event(event, now(), session.hand());
             }
-            if !outcome.live { timeline.core += feeding.elapsed(); }
+            if !outcome.live {
+                timeline.core += feeding.elapsed();
+                info!("PROBE: fed {} B in {} ms: {} B never used", sdu.len(), feeding.elapsed().as_millis(), memory::own_stack_unused());
+            }
             outgoing.extend(bytes);
             if events > burst.0 { burst = (events, sdu.len()); }
         }
@@ -672,6 +679,7 @@ async fn stream_session(channel: &coc::Channel, identity: &EnrollmentIdentity, r
             outcome.live = true;
             timeline.mark("handshake");
             info!("CONNECTED: {}", timeline.report());
+            info!("PROBE: live: {} B of stack left here, {} B never used", memory::stack_left(), memory::own_stack_unused());
             update_link(conn_handle, LOW_POWER_LINK);
             last_link_check = now();
         }
@@ -797,7 +805,9 @@ fn main() -> anyhow::Result<()> {
         // worked is kept in NVS, and one that authenticates nothing moves on to the next.
         let guess = nvs.get_u8("guess").ok().flatten().unwrap_or(0) as usize;
         let mut outcome = Outcome::default();
-        let result = block_on(run_band(&mut client, &identity, &remote, &nvs, band_address, guess, &mut outcome));
+        let band = run_band(&mut client, &identity, &remote, &nvs, band_address, guess, &mut outcome);
+        info!("PROBE: main: {} B of stack left here, {} B never used, the band's future {} B", memory::stack_left(), memory::own_stack_unused(), std::mem::size_of_val(&band));
+        let result = block_on(band);
         if let Some(band) = outcome.band.filter(|band| Some(*band) != band_address) {
             save_band(&nvs, band);
             band_address = Some(band);

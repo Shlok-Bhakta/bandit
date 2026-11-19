@@ -25,7 +25,8 @@ const UPDATE_KEY: [u8; 65] = [
 const MAGIC: &[u8; 8] = b"NPDFW\x01\x00\x00";
 const HEADER_LEN: usize = 256;
 const ACK_EVERY: u32 = 4096;
-/// Room for `make ota-probe-test`'s rehearsal (`04`) from the new image before it confirms.
+/// Long enough to send the image itself on again from the new one before it confirms (an update
+/// path that crashes then rolls back, not leaves a dongle that can't be updated: 0.23.4).
 const PROBATION: Duration = Duration::from_secs(120);
 const IDLE_ABORT: Duration = Duration::from_secs(30);
 

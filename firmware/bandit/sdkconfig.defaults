@@ -1,6 +1,6 @@
 # The band's session runs on the main task: its handshake took it to 18.5 KB (0.23.1's probe).
 # Swipe decoding (~10.6 KB more) runs on a thread of its own, made for each word.
-CONFIG_ESP_MAIN_TASK_STACK_SIZE=28672
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=20480
 CONFIG_PTHREAD_TASK_STACK_SIZE_DEFAULT=8192
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 CONFIG_LOG_DEFAULT_LEVEL_INFO=y
@@ -83,7 +83,3 @@ CONFIG_ESP_COEX_SW_COEXIST_ENABLE=n
 # The Cardputer's screen (cardputer.rs) is drawn a few times a second at most: its SPI interrupt
 # can wait out a flash write, and stays out of IRAM (whose growth comes out of the heap).
 CONFIG_SPI_MASTER_ISR_IN_IRAM=n
-
-# A watchpoint at the end of the running task's stack: an overflow stops there, with its task's
-# name, instead of corrupting whatever is next to it.
-CONFIG_FREERTOS_WATCHPOINT_END_OF_STACK=y

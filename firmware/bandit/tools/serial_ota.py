@@ -22,9 +22,9 @@ log, seen = b"", 0
 def replies():
     global log, seen
     log += port.read(65536)
-    text = log.decode(errors="replace")
-    complete = text.rfind("\n") + 1   # only whole lines
-    found = re.findall(r"UPDATE reply (8[0-9a-f]) ?([^\r\n\x1b]*)", text[seen:complete])
+    # Only the whole lines not yet looked at (a dongle in a crash loop says a lot).
+    complete = log.rfind(b"\n") + 1
+    found = re.findall(r"UPDATE reply (8[0-9a-f]) ?([^\r\n\x1b]*)", log[seen:complete].decode(errors="replace"))
     seen = max(seen, complete)
     return found
 def drain(seconds):

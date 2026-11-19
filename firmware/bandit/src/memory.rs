@@ -100,7 +100,7 @@ pub fn spawn_task<F: FnOnce() + Send + 'static>(name: &'static std::ffi::CStr, s
         // SAFETY: `arg` is the Box `spawn_task` leaked for this task, taken back once.
         let f = unsafe { Box::from_raw(arg as *mut F) };
         f();
-        end_task();
+        unsafe { sys::vTaskDelete(std::ptr::null_mut()) };
     }
     let arg = Box::into_raw(Box::new(f));
     // SAFETY: the task takes `arg` back (or it's taken back here if there's no task).
@@ -110,30 +110,6 @@ pub fn spawn_task<F: FnOnce() + Send + 'static>(name: &'static std::ffi::CStr, s
     } == 1;
     if !created { drop(unsafe { Box::from_raw(arg) }); }
     created
-}
-
-unsafe extern "C" {
-    /// ESP-IDF's pthread layer: runs the calling task's thread-local destructors (as pthread_exit
-    /// does) and forgets its thread-locals.
-    fn pthread_internal_local_storage_destructor_callback(handle: sys::TaskHandle_t);
-}
-
-/// A task's thread-locals (std's thread handle, ids, …, made by whatever it ran) destroyed on its
-/// own stack. Left to its deletion, the idle task runs their destructors, on 1.5 KB of stack with
-/// ~0.7 KB to spare: 0.23.9-0.23.17 crashed so, in serial updates and once in a context switch.
-fn drop_thread_locals() {
-    // DIAG: whether there were any.
-    if !unsafe { sys::pvTaskGetThreadLocalStoragePointer(std::ptr::null_mut(), 0) }.is_null() {
-        log::info!("DIAG: a task's thread-locals destroyed on its own stack");
-    }
-    unsafe { pthread_internal_local_storage_destructor_callback(std::ptr::null_mut()) };
-}
-
-/// The end of a task `spawn_task` made.
-fn end_task() -> ! {
-    drop_thread_locals();
-    unsafe { sys::vTaskDelete(std::ptr::null_mut()) };
-    unreachable!()
 }
 
 /// `tskNO_AFFINITY`: either core.
@@ -157,7 +133,6 @@ fn run_job(name: &'static std::ffi::CStr, stack: usize, priority: u8, job: &mut 
         unsafe {
             let job = &*(arg as *const Job);
             (*(job.job as *mut &mut (dyn FnMut() + Send)))();
-            drop_thread_locals();
             sys::xQueueGenericSend(job.done, std::ptr::null(), 0, 0);
             sys::vTaskDelete(std::ptr::null_mut());
         }
@@ -177,3 +152,30 @@ fn run_job(name: &'static std::ffi::CStr, stack: usize, priority: u8, job: &mut 
     unsafe { sys::vQueueDelete(done) };
     created
 }
+
+/// This task's stack left below the caller, in bytes: how deep the task runs here.
+pub fn stack_left() -> usize {
+    let here = 0u8;
+    let start = unsafe { sys::pxTaskGetStackStart(std::ptr::null_mut()) } as usize;
+    (std::ptr::addr_of!(here) as usize).saturating_sub(start)
+}
+
+/// PROBE: the heap each way of running something on a thread of its own keeps afterwards.
+pub fn thread_test(n: u32) {
+    let settle = || std::thread::sleep(std::time::Duration::from_millis(300));
+    settle();
+    let before = free();
+    for _ in 0..n { let _ = spawn(c"t-spawn", 3072, || {}); settle(); }
+    let spawned = free();
+    for _ in 0..n { let _ = run_on(c"t-run", 3072, 1, || 1); settle(); }
+    let tasks = free();
+    for _ in 0..n { let _ = std::thread::scope(|s| s.spawn(|| 1).join()); settle(); }
+    let ran = free();
+    for _ in 0..n { let _ = spawn(c"t-join", 3072, || {}).map(|t| t.join()); settle(); }
+    let joined = free();
+    log::info!("PROBE: threads {n}: detached {} B, run_on (tasks) {} B, scoped {} B, joined {} B", before as isize - spawned as isize,
+               spawned as isize - tasks as isize, tasks as isize - ran as isize, ran as isize - joined as isize);
+}
+
+/// Each heap region's free bytes and largest block, on the console (`memory regions`).
+pub fn print_regions() { unsafe { sys::heap_caps_print_heap_info(sys::MALLOC_CAP_8BIT) } }
