@@ -37,8 +37,7 @@ const DONE: u8 = 0x83;
 const FAIL: u8 = 0x84;
 
 enum Message {
-    /// `dry`: a rehearsal (`04`): written to the spare slot's far end and checked, nothing installed.
-    Begin { total: u32, handle: u16, dry: bool },
+    Begin { total: u32, handle: u16 },
     Data { offset: u32, bytes: Vec<u8> },
     Abort,
 }
@@ -127,7 +126,7 @@ impl Updater {
 
     fn submit(&self, data: &[u8], handle: u16, wait: bool) {
         let message = match data {
-            [op @ (0x01 | 0x04), a, b, c, d] => Message::Begin { total: u32::from_le_bytes([*a, *b, *c, *d]), handle, dry: *op == 0x04 },
+            [0x01, a, b, c, d] => Message::Begin { total: u32::from_le_bytes([*a, *b, *c, *d]), handle },
             [0x02, a, b, c, d, rest @ ..] if !rest.is_empty() => Message::Data { offset: u32::from_le_bytes([*a, *b, *c, *d]), bytes: rest.to_vec() },
             [0x03] => Message::Abort,
             _ => { warn!("UPDATE: unknown write ({} bytes)", data.len()); return; }
@@ -153,8 +152,6 @@ struct Transfer {
     expected_sha: [u8; 32],
     hasher: Sha256,
     ota: Option<(sys::esp_ota_handle_t, *const sys::esp_partition_t)>,
-    /// A rehearsal's spare slot, and how much of its far end is erased so far.
-    dry: Option<(*const sys::esp_partition_t, u32)>,
     last_ack: u32,
     last_resend: Option<(u32, Instant)>,
     last_data: Instant,
@@ -214,22 +211,21 @@ fn worker(receiver: Receiver<Message>, characteristic: Arc<Mutex<BLECharacterist
                     set_progress("idle", 0, 0, "");
                 }
             }
-            Message::Begin { total, handle, dry } => {
+            Message::Begin { total, handle } => {
                 if let Some(mut current) = transfer.take() { current.abort(); }
-                let spare = unsafe { sys::esp_ota_get_next_update_partition(std::ptr::null()) };
-                let max = unsafe { spare.as_ref() }.map(|p| p.size.saturating_sub(if dry { DRY_BASE } else { 0 })).unwrap_or(0);
+                let max = unsafe { sys::esp_ota_get_next_update_partition(std::ptr::null()).as_ref() }.map(|p| p.size).unwrap_or(0);
                 if total as usize <= HEADER_LEN + 0x10000 || total - HEADER_LEN as u32 > max {
                     let reason = format!("package size {total} doesn't fit the update slot ({max} bytes)");
                     reply(handle, &[&[FAIL], reason.as_bytes()].concat());
                     set_progress("error", 0, total, &reason);
                     continue;
                 }
-                info!("UPDATE: receiving a {total}-byte package{}", if dry { " (a rehearsal: nothing is installed)" } else { "" });
+                info!("UPDATE: receiving a {total}-byte package");
                 set_progress("receiving", 0, total, "");
                 let now = Instant::now();
                 transfer = Some(Transfer {
                     handle, total, next: 0, header: Vec::with_capacity(HEADER_LEN), expected_sha: [0; 32], hasher: Sha256::new(),
-                    ota: None, dry: dry.then_some((spare, 0)), last_ack: 0, last_resend: None, last_data: now, started: now,
+                    ota: None, last_ack: 0, last_resend: None, last_data: now, started: now,
                 });
                 reply(handle, &[READY]);
             }
@@ -263,23 +259,18 @@ fn worker(receiver: Receiver<Message>, characteristic: Arc<Mutex<BLECharacterist
                             Ok(sha) => current.expected_sha = sha,
                             Err(reason) => { fail(&mut transfer, reason); continue; }
                         }
-                        if current.dry.is_none() {
-                            match begin_flash() {
-                                Ok(ota) => current.ota = Some(ota),
-                                Err(reason) => { fail(&mut transfer, reason); continue; }
-                            }
+                        match begin_flash() {
+                            Ok(ota) => current.ota = Some(ota),
+                            Err(reason) => { fail(&mut transfer, reason); continue; }
                         }
                         let label = String::from_utf8_lossy(&current.header[16..64]).trim_end_matches('\0').to_string();
                         info!("UPDATE: signature OK ({label}); writing the spare slot");
                     }
                 }
                 if !data.is_empty() {
-                    let rc = match (current.ota, current.dry.as_mut()) {
-                        (Some((ota, _)), _) => unsafe { sys::esp_ota_write(ota, data.as_ptr() as *const _, data.len()) },
-                        (None, Some((spare, erased))) => rehearse(*spare, erased, current.next - HEADER_LEN as u32, data),
-                        (None, None) => continue,
-                    };
+                    let Some((ota, _)) = current.ota else { continue };
                     current.hasher.update(data);
+                    let rc = unsafe { sys::esp_ota_write(ota, data.as_ptr() as *const _, data.len()) };
                     if rc != 0 {
                         fail(&mut transfer, format!("flash write failed ({rc})"));
                         continue;
@@ -295,18 +286,6 @@ fn worker(receiver: Receiver<Message>, characteristic: Arc<Mutex<BLECharacterist
                 if current.next == current.total {
                     set_progress("verifying", current.next, current.total, "");
                     let mut finished = transfer.take().unwrap();
-                    if finished.dry.is_some() {
-                        let digest: [u8; 32] = std::mem::take(&mut finished.hasher).finalize().into();
-                        if digest == finished.expected_sha {
-                            info!("UPDATE: rehearsal verified in {} s (nothing installed)", finished.started.elapsed().as_secs());
-                            set_progress("idle", 0, 0, "");
-                            reply(finished.handle, &[DONE]);
-                        } else {
-                            transfer = Some(finished);
-                            fail(&mut transfer, "the image's SHA-256 doesn't match its signed header".into());
-                        }
-                        continue;
-                    }
                     match finish(&mut finished) {
                         Ok(()) => {
                             info!("UPDATE: verified in {} s; booting the new firmware", finished.started.elapsed().as_secs());
@@ -324,24 +303,6 @@ fn worker(receiver: Receiver<Message>, characteristic: Arc<Mutex<BLECharacterist
             }
         }
     }
-}
-
-/// Where a rehearsal writes in the spare slot: past the image there (the one a crash rolls back
-/// to while this one is on probation: 1.6-1.8 MB), which it leaves alone. A rehearsal runs the
-/// whole update path but the slot switch, and needs no confirmed image (IDF refuses a real update
-/// from one on probation), so a new image can show its updates work before it confirms itself.
-const DRY_BASE: u32 = 2 * 1024 * 1024;
-const SECTOR: u32 = 4096;
-
-/// `data` at `offset` into the image, written at the spare slot's far end (erased a sector ahead).
-fn rehearse(spare: *const sys::esp_partition_t, erased: &mut u32, offset: u32, data: &[u8]) -> i32 {
-    let end = offset + data.len() as u32;
-    while *erased < end {
-        let rc = unsafe { sys::esp_partition_erase_range(spare, (DRY_BASE + *erased) as usize, SECTOR as usize) };
-        if rc != 0 { return rc; }
-        *erased += SECTOR;
-    }
-    unsafe { sys::esp_partition_write(spare, (DRY_BASE + offset) as usize, data.as_ptr() as *const _, data.len()) }
 }
 
 fn check_header(header: &[u8], total: u32) -> Result<[u8; 32], String> {

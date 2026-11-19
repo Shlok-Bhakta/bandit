@@ -246,6 +246,14 @@ and `tv`, which do what the modes below always did.
   Devices screen gives them: Home, App Switcher, Control Center, Screenshot, a Shortcut... The
   phone's link is asked for 15 ms like a computer's. **A phone paired before 0.16 keeps its old
   map:** forget Bandit on it and pair again.
+- **Memory (v0.23.8, experimental):** 36 KB more heap with the band live (137 → 174 KB free,
+  largest block 119 → 139 KB): the update writer runs only while updating, swipes decode on a task
+  of their own (the main task 28 → 20 KB), most of the log ring sits in RTC memory, profiles'
+  bindings are one sorted allocation each (12 → 7 KB), and the unused flash vendors' drivers are
+  out of IRAM. App commands run on FreeRTOS tasks: a std thread kept ~170 B after it ended, ~5 KB an
+  hour on a charger. **Serial updates corrupted memory in most later layouts** (0.23.4, 0.23.9–0.23.21:
+  a free() of a pointer outside the heap, or a double exception, in the serial thread), so a build
+  is trusted only once it has updated itself over serial a few times.
 - **Speed and links before RAM (v0.15.3):** 0.15.2's Bluetooth buffer cuts ran out in real use
   (volume swipes with wrist motion on: the band's credits couldn't be sent and the session
   dropped), so msys is 48+24 and ACL 24 again, and FreeRTOS, the heap and the Bluetooth controller

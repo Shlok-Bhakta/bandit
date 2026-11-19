@@ -100,10 +100,6 @@ App → dongle (Update characteristic):
 - `01 <total u32>`: BEGIN, write **with** response. `total` = package length.
 - `02 <offset u32> <bytes>`: DATA, write **without** response, `offset` into the package. Chunk size = `maximumWriteValueLength(for: .withoutResponse) - 5`.
 - `03`: ABORT.
-- `04 <total u32>`: a rehearsal's BEGIN (serial tests): the same transfer and checks, written to
-  the spare slot past the image there, and DONE without installing anything. It works on an
-  image still on probation (a real update doesn't), so a new image's update path is tried
-  before it confirms itself (`make ota-probe-test`).
 
 Dongle → app (notifications):
 - `80`: READY (send data from offset 0).
