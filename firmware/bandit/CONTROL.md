@@ -34,7 +34,7 @@ Compact JSON, always at most 512 bytes. With many hosts it sheds, in order: host
  "upd":{"s":"idle","got":0,"of":0,"e":""}}
 ```
 
-- `fw`: firmware version. `id`: first 8 hex digits of the running image's ELF SHA-256 (unique per build). `slot`: running partition. `verify`: true while a fresh update is still on probation (it is confirmed after ~2 minutes of healthy running; a crash before then rolls back).
+- `fw`: firmware version. `id`: first 8 hex digits of the running image's ELF SHA-256 (unique per build). `slot`: running partition. `verify`: true while a fresh update is still on probation (it is confirmed after ~60 s of healthy running; a crash before then rolls back).
 - `band.s`: `live`, `connecting`, `searching`, `paused` (released for the phone app), `no-owner`. `bat`/`chg`/`hand` may be null.
 - `mode`: the active host's profile id (0.11+; before, one of `media`, `slides`, `write`, `copilot` for every computer). Profiles: [PROFILES.md](../bandit-profiles/PROFILES.md).
 - `ph` (0.11+): the profile set: `builtin`, or the first 8 hex digits of the stored file's SHA-256. `pe`: why the last upload was refused (only after one was).

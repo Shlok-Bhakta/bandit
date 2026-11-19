@@ -698,9 +698,6 @@ pub fn run(remote: &Remote, line: &str, from: Option<u16>) {
         "logs" => RING.lock().unwrap().send_backlog(),
         "status" => info!("STATUS {}", status_json(remote, from.unwrap_or(0))),
         "bench" => crate::spawn_bench(remote.clone()),
-        "memory" if rest == "regions" => crate::memory::print_regions(),
-        "memory" if rest.starts_with("threads") => crate::memory::thread_test(rest[7..].trim().parse().unwrap_or(10)),
-        "memory" if rest.starts_with("test") => remote.memtest(rest[4..].trim().parse().unwrap_or(20)),
         "reboot" => {
             info!("CONTROL: rebooting");
             std::thread::sleep(Duration::from_millis(300));

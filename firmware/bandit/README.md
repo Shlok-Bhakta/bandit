@@ -354,7 +354,7 @@ package over Bluetooth ([CONTROL.md](CONTROL.md)). The dongle:
    Mac only, `~/.config/bandit/dongle-signing.key`; `dongle-pack keygen` made it, and
    only its public half is in `src/ota.rs`),
 2. writes the spare slot, checks the image's SHA-256 and ESP-IDF's image check, switches slots,
-3. boots the new image **on probation**: it confirms itself after 2 minutes of running; a crash or reboot
+3. boots the new image **on probation**: it confirms itself after 60 s of running; a crash or reboot
    before then makes the bootloader go back to the old slot.
 
 Fallback without Bluetooth: each release also has a self-contained **Chrome flasher** page (Web

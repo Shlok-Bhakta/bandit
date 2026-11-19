@@ -784,10 +784,6 @@ impl<'a> Controller<'a> {
     /// for the band.
     pub fn poll(&mut self, session: &mut BandSession, now: f64) -> Vec<u8> {
         // Here, not as the band's message comes in: the decoder's thread waits for it.
-        static PROBED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if !PROBED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            info!("PROBE: poll: {} B of stack left here, {} B never used", crate::memory::stack_left(), crate::memory::own_stack_unused());
-        }
         if let Some(trace) = self.swiped_trace.take() { self.decode_swipe(trace, now); }
         let field = control::MOTION_FIELD.load(std::sync::atomic::Ordering::Relaxed);
         if field != self.motion_field && session.streams_enabled() {

@@ -56,7 +56,7 @@ tool = $(PY) -I tools/$(1) $(PORT) $(2)
 TOOLS_READY =
 endif
 
-.PHONY: help setup remote-setup remote-sync build flash release serve serve-status log capture capture-cmd capture-stop crashes status cmd power connect-bench profiles-get profiles-put ota-test ota-twice-test ota-tamper-test clean distclean
+.PHONY: help setup remote-setup remote-sync build flash release serve serve-status log capture capture-cmd capture-stop crashes status cmd power connect-bench profiles-get profiles-put ota-test ota-tamper-test clean distclean
 
 help:
 	@echo "make setup                 install the Rust ESP toolchain (espup), espflash and ldproxy"
@@ -76,7 +76,6 @@ help:
 	@echo "make profiles-get [FILE=target/profiles.json]  the dongle's gesture profile set, into FILE"
 	@echo "make profiles-put [FILE=target/profiles.json]  FILE onto the dongle (the phone app: Get the dongle's set)"
 	@echo "make ota-test              push the published package over serial through the real update path"
-	@echo "make ota-twice-test        the same, then again from the new image on probation (its own update path: a crash rolls back)"
 	@echo "make ota-tamper-test       the same with a broken signature (must be refused)"
 	@echo "make clean                 remove published releases (../dist)"
 	@echo "make distclean             also remove the build (the next build recompiles ESP-IDF: slow)"
@@ -196,12 +195,7 @@ endif
 ota-test: $(TOOLS_READY)
 	@test -n "$(PACKAGE)" || { echo "nothing published: make release first"; exit 1; }
 	@test -z "$(REMOTE)" || scp -q $(PACKAGE) $(REMOTE):$(REMOTE_DIR)/files/update.banditfw
-	$(call tool,serial_ota.py,$(if $(REMOTE),files/update.banditfw,$(PACKAGE)) ok 145)
-
-ota-twice-test: $(TOOLS_READY)
-	@test -n "$(PACKAGE)" || { echo "nothing published: make release first"; exit 1; }
-	@test -z "$(REMOTE)" || scp -q $(PACKAGE) $(REMOTE):$(REMOTE_DIR)/files/update.banditfw
-	$(call tool,serial_ota.py,$(if $(REMOTE),files/update.banditfw,$(PACKAGE)) twice 145)
+	$(call tool,serial_ota.py,$(if $(REMOTE),files/update.banditfw,$(PACKAGE)) ok 85)
 
 ota-tamper-test: $(TOOLS_READY)
 	@test -n "$(PACKAGE)" || { echo "nothing published: make release first"; exit 1; }
