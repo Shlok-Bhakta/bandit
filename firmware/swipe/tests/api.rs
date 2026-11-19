@@ -97,7 +97,7 @@ fn clean_swipes_decode_whatever_their_size_turn_and_place() {
 
 #[test]
 fn moving_or_scaling_a_trace_changes_nothing() {
-    let mut d = Decoder::new(LEXICON);
+    let d = Decoder::new(LEXICON);
     let mut rng = common::Rng::new(11);
     for word in ["the", "would", "people", "commit"] {
         let trace = common::synth(word, &mut rng, &common::LEVELS[1]);

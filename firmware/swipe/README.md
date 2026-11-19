@@ -177,9 +177,10 @@ places are not. Lockstep location (no warping) is 3–4 points lower at medium n
 
 **Now** (BENCH.md): the dongle's `glanced` decode is ~0.93 ms on the host for a blind trace once
 habits are learnt (~1.1 ms cold), and about 125 times that on the S3 (calibrated on the one
-decode timed there: 100 ms for 0.8 ms here), so **~115 ms** (~140 cold). The stack is about 8 KB
-(the smoothed trace, 1.3 KB, lives only while it is resampled; the drift's time arrays add
-~0.8 KB). The figures below are 0.22.9's analysis, kept for the method.
+decode timed there: 100 ms for 0.8 ms here), so **~115 ms** (~140 cold). The stack peaks at
+about 10 KB (`decode`'s 6.2 KB frame, `prepare`'s 2.6 under it and `Trace::from_points`' 1.1;
+the Xtensa build's `entry` instructions). The figures below are 0.22.9's analysis, kept for the
+method.
 
 **Host:** 75 ns per lexicon word, or 0.75 ms per decode for the 10,027-word lexicon (Apple
 silicon, release build; `cargo run --release --example bench`). On screen, with location, about
@@ -280,9 +281,9 @@ defaults (`LOCATION_VARIANCE`, `LOCATION_TUNNEL`, `LOCATION_ENDS`, `LOCATION_GAT
 - **The gates are heuristics.** On a badly drawn trace (a long overshoot, or a stroke that ends
   somewhere else), they can drop the right word before it is scored.
 - **No language model.** A word is chosen alone, with no context.
-- **Location trusts the keyboard on screen.** A trace drawn while the keyboard isn't looked at
-  (or the dot far from the hand's idea of it) is penalised for where it runs; the ends gate can
-  then drop the right word outright. `Decoder::new` is the shape-only decoder for that case.
+- **`on_screen` trusts the keyboard on screen.** A trace drawn while it isn't looked at is
+  penalised for where it runs, and the ends gate can drop the right word outright (blind top-1
+  4%). `glanced` caps what location costs, at some cost to rare words drawn eyes-on.
 
 ## Credits and prior art
 

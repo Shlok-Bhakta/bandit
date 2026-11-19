@@ -134,9 +134,13 @@ S3 is about 125 times slower.
 | `Decoder::glanced` + habits (the dongle's) | 0.93 | ~116 ms |
 
 Cold, `glanced` takes about 1.1 ms (~140 ms on the S3) until the first two words are kept and the
-scale gate starts dropping words. The stack is about 8 KB: `decode`'s 6.7 KB plus the drift's three
-time arrays in the trace (twice, for the first look's copy) and the 1.3 KB smoothed trace
-(`DENSE`). It runs on the 20 KB main task.
+scale gate starts dropping words.
+
+**Stack**, from the Xtensa build's `entry` instructions: `decode`'s frame is 6.2 KB (0.22.9: 5.3
+KB), and the deepest it goes is `prepare` (2.6 KB) and `Trace::from_points` (1.1 KB) under it:
+about **10 KB** in all (0.22.9: ~6 KB). Learning a kept word (`measure`) peaks at about 9 KB. The
+growth is the drift's time arrays and the habits' bookkeeping. The smoothed trace is computed as
+it is read, so it takes no stack. The dongle decodes on its 20 KB main task.
 
 ## Real swipes (labelled, from the swipe lab)
 

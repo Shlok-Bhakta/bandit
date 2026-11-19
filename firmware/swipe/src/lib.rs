@@ -28,7 +28,7 @@
 //! narrows the fit to. Over a keyboard on screen that may not be looked at, [`Decoder::glanced`]
 //! makes where the trace runs a soft prior. BENCH.md is the blind benchmark.
 //!
-//! `no_std`, no allocation and no dependencies: about 8 KB of stack, and the lexicon is borrowed,
+//! `no_std`, no allocation and no dependencies: about 10 KB of stack, and the lexicon is borrowed,
 //! so it can stay in flash.
 
 #![no_std]
@@ -277,61 +277,62 @@ fn resample_by(n: usize, point: impl Fn(usize) -> [f32; 2], length: f32, out: &m
     }
 }
 
-/// Most points of the smoothed trace the decoder keeps (a longer trace is read at evenly spaced
-/// samples): plenty for 32 points along its length, and 1.3 KB of stack.
+/// Most points of the smoothed trace the decoder reads (a longer trace is read at evenly spaced
+/// samples): plenty for 32 points along its length.
 pub const DENSE: usize = 160;
-/// The longest smoothing kernel, in samples.
-const KERNEL: usize = 97;
+/// The longest smoothing kernel, in samples (`smoothing` is cut to fit).
+const KERNEL: usize = 33;
 
-/// The trace low-passed and thinned to at most [`DENSE`] points: `passes` moving averages of
-/// `2·half + 1` samples (one is a box; three is close to a Gaussian, σ ≈ half), renormalised at
-/// the ends. Tremor (8–12 Hz) is what a small, eyes-free stroke is most made of after its shape;
-/// resampling along its length would otherwise spend its points on the zigzags.
-struct Dense {
-    at: [[f32; 2]; DENSE],
+/// The trace low-passed and thinned to at most [`DENSE`] points, each computed as it is read
+/// (no copy): `passes` moving averages of `2·half + 1` samples (one is a box; three is close to a
+/// Gaussian, σ ≈ half), renormalised at the ends. Tremor (8–12 Hz) is what a small, eyes-free
+/// stroke is most made of after its shape; resampling along its length would otherwise spend its
+/// points on the zigzags.
+struct Dense<'t> {
+    trace: &'t [[f32; 2]],
+    kernel: [f32; KERNEL],
+    reach: usize,
     n: usize,
 }
 
-impl Dense {
-    fn new(trace: &[[f32; 2]], half: usize, passes: usize) -> Self {
+impl<'t> Dense<'t> {
+    fn new(trace: &'t [[f32; 2]], half: usize, passes: usize) -> Self {
         let mut kernel = [0.0f32; KERNEL];
         let passes = passes.max(1);
         let half = half.min((KERNEL - 1) / (2 * passes));
         let mut len = 1;
         kernel[0] = 1.0;
         for _ in 0..passes {
-            // Convolve with a box of 2·half + 1 (running sum over the old kernel).
+            // Convolve with a box of 2·half + 1 (running sums over the old kernel, from the top
+            // down, so it is done in place).
             let next = len + 2 * half;
-            let mut out = [0.0f32; KERNEL];
-            for (j, o) in out.iter_mut().enumerate().take(next) {
+            for j in (0..next).rev() {
                 let lo = j.saturating_sub(2 * half);
-                *o = kernel[lo..=j.min(len - 1)].iter().sum();
+                kernel[j] = kernel[lo..=j.min(len - 1)].iter().sum();
             }
-            kernel = out;
             len = next;
         }
-        let reach = (len - 1) / 2;
-        let n = trace.len();
-        let m = n.min(DENSE);
-        let mut at = [[0.0; 2]; DENSE];
-        for (k, p) in at.iter_mut().enumerate().take(m) {
-            let i = if m > 1 { (k * (n - 1) + (m - 1) / 2) / (m - 1) } else { 0 };
-            let (mut x, mut y, mut w) = (0.0, 0.0, 0.0);
-            let lo = i.saturating_sub(reach);
-            let hi = (i + reach).min(n - 1);
-            for (j, q) in trace[lo..=hi].iter().enumerate() {
-                let c = kernel[j + lo + reach - i];
-                x += c * q[0];
-                y += c * q[1];
-                w += c;
-            }
-            let inv = recip(w);
-            *p = [x * inv, y * inv];
-        }
-        Dense { at, n: m }
+        Dense { trace, kernel, reach: (len - 1) / 2, n: trace.len().min(DENSE) }
     }
 
-    fn length(&self) -> f32 { polyline_length(self.n, |i| self.at[i]) }
+    /// The k-th point of the thinned, smoothed trace.
+    fn at(&self, k: usize) -> [f32; 2] {
+        let (n, m, reach) = (self.trace.len(), self.n, self.reach);
+        let i = if m > 1 { (k * (n - 1) + (m - 1) / 2) / (m - 1) } else { 0 };
+        let (mut x, mut y, mut w) = (0.0, 0.0, 0.0);
+        let lo = i.saturating_sub(reach);
+        let hi = (i + reach).min(n - 1);
+        for (j, q) in self.trace[lo..=hi].iter().enumerate() {
+            let c = self.kernel[j + lo + reach - i];
+            x += c * q[0];
+            y += c * q[1];
+            w += c;
+        }
+        let inv = recip(w);
+        [x * inv, y * inv]
+    }
+
+    fn length(&self) -> f32 { polyline_length(self.n, |k| self.at(k)) }
 }
 
 /// One [1 2 1]/4 pass along a path (ends kept): corner rounding. Each pass adds a variance of
@@ -460,6 +461,8 @@ struct Quick {
 }
 
 impl Quick {
+    // Not inlined: its Trace is gone before the second look (decode's frame stays small).
+    #[inline(never)]
     fn new(p: [[f32; 2]; POINTS], tangent_weight: f32, times: &[f32; POINTS], drift: f32) -> Self {
         let t = Trace::from_points(p, tangent_weight, times, drift);
         let (mut s0, mut s1) = ([[0.0; 2]; POINTS + 1], [[0.0; 2]; POINTS + 1]);
@@ -615,6 +618,7 @@ fn quick_unexplained(inv_energy: f32, m: &Sums, limit: [f32; 2], ratio: [f32; 2]
 /// the trace), points and steps, as a share of the trace: the same unit as [`Fit::unexplained`].
 /// It forgives what even resampling gets wrong: a stroke that overshoots, cuts a corner or misses
 /// a key by a little puts the trace's points a few places along from the path's.
+#[inline(never)]
 fn warped_distance(t: &Trace, w: &[[f32; 2]; POINTS], f: &Fit, band: usize, rw: [f32; 2]) -> f32 {
     const INF: f32 = f32::INFINITY;
     // The trace less the drift fitted with this path.
@@ -1024,6 +1028,7 @@ impl Place {
     }
 
     /// The second look's: point by point against the word's path (rounded, rows squashed).
+    #[inline(never)]
     fn cost(&self, w: &[[f32; 2]; POINTS], band: usize) -> f32 {
         let u = self.unsquash;
         if band == 0 {
@@ -1172,9 +1177,8 @@ fn soft_cap(x: f32, cap: f32) -> f32 {
 struct Entry<'a> {
     word: &'a str,
     cost: f32,
+    /// The first look's prior (frequency and size); the second look's, everything but its shape.
     prior: f32,
-    /// The second look's shape (unexplained share), costed once the shortlist's best is known.
-    shape: f32,
 }
 
 /// Inserts into a best-first list, dropping the worst if it is full; `len` is how much is used.
@@ -1331,7 +1335,7 @@ impl<'a> Decoder<'a> {
 
     /// Decodes a trace (x right, y up, any units, position and size; ~100 Hz) into `out`, best
     /// first, and returns how many it filled (the rest are set to `None`). A tap (see
-    /// [`Decoder::tap_length`]) gives the one-letter words. No allocation: about 8 KB of stack.
+    /// [`Decoder::tap_length`]) gives the one-letter words. No allocation: about 10 KB of stack.
     pub fn decode(&self, trace: &[[f32; 2]], out: &mut [Option<Candidate<'a>>]) -> usize {
         for o in out.iter_mut() {
             *o = None;
@@ -1389,7 +1393,7 @@ impl<'a> Decoder<'a> {
             let worst = if used == size { list[size - 1].map_or(f32::INFINITY, |e| (e.cost - prior - located) * self.shape_variance) } else { f32::INFINITY };
             if worst <= 0.0 { continue }
             let Some(unexplained) = quick_unexplained(quick.inv_energy, &k.quick_sums(&quick), limit, ratio, worst) else { continue };
-            insert(list, &mut used, Entry { word, cost: unexplained * per_shape + located + prior, prior, shape: 0.0 });
+            insert(list, &mut used, Entry { word, cost: unexplained * per_shape + located + prior, prior });
         }
 
         // Second look: the shortlist, point by point and with warping.
@@ -1406,18 +1410,19 @@ impl<'a> Decoder<'a> {
                 let a = ln_any(f.sy * recip(f.sx));
                 per_aspect * a * a + per_turn * f.sin * f.sin
             } else { 0.0 };
-            e.shape = shape;
-            e.cost = place.as_ref().map_or(0.0, |p| soft_cap(p.cost(&w, self.location_warp), self.location_cap)) + e.prior + habitual;
+            // The shape is costed once the shortlist's best is known: cost holds it till then.
+            e.prior += place.as_ref().map_or(0.0, |p| soft_cap(p.cost(&w, self.location_warp), self.location_cap)) + habitual;
+            e.cost = shape;
         }
         // The shape's variance: how badly even the best word fits says how noisy this trace is
         // (a clean one trusts its shape over the word list, a sloppy one less).
-        let best = list[..used].iter().flatten().map(|e| e.shape).fold(f32::INFINITY, f32::min);
+        let best = list[..used].iter().flatten().map(|e| e.cost).fold(f32::INFINITY, f32::min);
         let variance = if self.noise_share > 0.0 && best.is_finite() {
             (self.noise_share * best).clamp(self.variance_range[0], self.variance_range[1])
         } else { self.shape_variance };
         let per_shape = recip(variance);
         for e in list[..used].iter_mut().flatten() {
-            e.cost += e.shape * per_shape;
+            e.cost = e.cost * per_shape + e.prior;
         }
         for i in 1..used {
             let mut j = i;
@@ -1435,6 +1440,8 @@ impl<'a> Decoder<'a> {
 
     /// The trace smoothed, resampled, turned by the prior's turn and normalized, and the fit's
     /// limits (narrowed to the prior's); None for a tap or a trace with no extent.
+    // Not inlined: what it needs lives only while it runs.
+    #[inline(never)]
     fn prepare(&self, trace: &[[f32; 2]]) -> Option<Prepared> {
         if trace.is_empty() { return None }
         let dense = Dense::new(trace, self.smoothing, self.smoothing_passes);
@@ -1442,7 +1449,7 @@ impl<'a> Decoder<'a> {
         if length < self.tap_length { return None }
         let mut at = [[0.0; 2]; POINTS];
         let mut times = [0.0; POINTS];
-        resample_by(dense.n, |i| dense.at[i], length, &mut at, &mut times);
+        resample_by(dense.n, |k| dense.at(k), length, &mut at, &mut times);
         let mut max_turn = self.max_rotation.clamp(0.0, 45.0).to_radians();
         let mut squash = sqrt(self.y_squash[0] * self.y_squash[1]);
         let mut ratio = [self.y_squash[0] / squash, self.y_squash[1] / squash];

@@ -3,7 +3,10 @@
 //! drift, skipped moves, hooks) by simulated people, each swiping a session of words drawn as
 //! people type them (Zipf) and evenly over the lexicon, several seeds; top-1/3/5 and MRR, by word
 //! length too. Then the eyes-on numbers (over the keyboard on screen) it must not lose, and speed.
-//! SEEDS=, HANDS=, WORDS= size it; ONLY=blind|screen; MISSES=1 lists misses; TYPISTS=shipped,shape,...
+//! SEEDS=, HANDS=, WORDS= size it; ONLY=blind|speed|sure|screen runs one part (sure: how often the
+//! best word's margin is right, for the dongle's haptic); MISSES=1 lists misses; TYPISTS= picks
+//! decoders (shipped, before, now, adapt, glanced, knobs: Decoder::new with the bench's knobs);
+//! SET="aim=0.1,0.2 bias=0" overrides the noise model's fields, for exploring it.
 
 #[path = "../tests/common/mod.rs"]
 mod common;
@@ -114,7 +117,8 @@ fn main() {
     let (shape, located) = (Decoder::new(LEXICON), Decoder::on_screen(LEXICON));
     let tuned = knobs(Decoder::new(LEXICON));
 
-    if only != "screen" {
+    let part = |name: &str| only.is_empty() || only == name;
+    if part("blind") {
         println!("blind: {seeds} seeds x {hands} hands x {per_hand} words; top-1 / top-3 / top-5 %, MRR");
         for name in typists.split(',') {
             let mut typist: Box<dyn Typist<'static> + '_> = match name {
@@ -151,7 +155,7 @@ fn main() {
         }
     }
 
-    if only != "blind" && only != "screen" || only == "speed" {
+    if part("speed") {
         // Speed: blind traces of Zipf-drawn words, decoded as the dongle does (with a learnt prior:
         // it narrows the fit and the scale cost drops more words), against the old decoder.
         let mut rng = Rng::new(5);
@@ -182,7 +186,38 @@ fn main() {
         }
     }
 
-    if only != "blind" && only != "speed" {
+    if part("sure") {
+        // Confidence, for the dongle's haptic: how often the best word beats the next by a
+        // margin (nats), and how often it is right then and otherwise (glanced, learning).
+        let mut rng = Rng::new(31);
+        let mut d = knobs(Decoder::glanced(LEXICON));
+        let mut seen: Vec<(f32, bool)> = Vec::new();
+        for _ in 0..12 {
+            let hand = Hand::new(&mut rng, &BLIND);
+            let mut habits = swipe::Habits::default();
+            for w in zipf_words(&words, 40, &mut rng) {
+                let trace = synth_blind(w, &mut rng, &BLIND, &hand);
+                d.prior = habits.prior();
+                let mut out = [None; 5];
+                let n = d.decode(&trace, &mut out);
+                let got: Vec<_> = out[..n].iter().flatten().collect();
+                if got.is_empty() { continue }
+                let margin = got.get(1).map_or(f32::INFINITY, |c| c.score - got[0].score);
+                seen.push((margin, got[0].word == w));
+                if got.iter().any(|c| c.word == w) {
+                    if let Some(f) = d.measure(&trace, w) { habits.learn(&f) }
+                }
+            }
+        }
+        println!("confidence (glanced, blind freq): margin  sure%  right when sure  right when not");
+        for t in [0.5f32, 1.0, 1.5, 2.0, 3.0, 4.0] {
+            let (sure, not): (Vec<_>, Vec<_>) = seen.iter().partition(|(m, _)| *m >= t);
+            let right = |v: &[&(f32, bool)]| 100.0 * v.iter().filter(|(_, r)| *r).count() as f64 / v.len().max(1) as f64;
+            println!("  {t:>4.1}   {:>5.1}   {:>5.1}   {:>5.1}", 100.0 * sure.len() as f64 / seen.len() as f64, right(&sure), right(&not));
+        }
+    }
+
+    if part("screen") {
         // Eyes-on: over the keyboard on screen, as tests/accuracy.rs measures it.
         let (common_words, rarer) = test_words(LEXICON);
         let glanced = knobs(Decoder::glanced(LEXICON));
