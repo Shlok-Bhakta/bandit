@@ -38,6 +38,7 @@ static UPDATER: std::sync::OnceLock<Updater> = std::sync::OnceLock::new();
 pub fn serial_update(line: &str) {
     use base64::Engine;
     use sha2::Digest;
+    crate::memory::guard_check("serial_update");
     let Some(updater) = UPDATER.get() else { return warn!("UPDATE: not ready") };
     let (encoded, check) = line.rsplit_once(' ').unwrap_or((line, ""));
     let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(encoded) else { return };
@@ -408,6 +409,7 @@ impl Control {
                 let mut piece = [0u8; PIECE_BYTES];
                 loop {
                     std::thread::sleep(Duration::from_millis(250));
+                    crate::memory::guard_check("control");
                     ticks += 1;
                     if ticks == 120 { at_30s(); }
                     if BUTTON_PRESSED.swap(false, Ordering::SeqCst) {

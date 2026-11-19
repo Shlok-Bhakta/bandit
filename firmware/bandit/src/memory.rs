@@ -152,3 +152,29 @@ fn run_job(name: &'static std::ffi::CStr, stack: usize, priority: u8, job: &mut 
     unsafe { sys::vQueueDelete(done) };
     created
 }
+
+// DIAG: a block filled with a pattern right after the USB serial driver's buffers, checked often.
+static GUARD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+const GUARD_BYTES: usize = 512;
+
+pub fn guard_place(what: &str) {
+    let block = vec![0xA5u8; GUARD_BYTES].leak();
+    GUARD.store(block.as_ptr() as usize, std::sync::atomic::Ordering::SeqCst);
+    log::info!("DIAG: guard at {:p} ({what})", block.as_ptr());
+}
+
+pub fn guard_check(place: &str) {
+    let at = GUARD.load(std::sync::atomic::Ordering::SeqCst);
+    if at == 0 { return; }
+    // SAFETY: the leaked block `guard_place` made, never freed.
+    let block = unsafe { std::slice::from_raw_parts_mut(at as *mut u8, GUARD_BYTES) };
+    let Some(first) = block.iter().position(|&b| b != 0xA5) else { return };
+    let last = block.iter().rposition(|&b| b != 0xA5).unwrap_or(first);
+    let shown = &block[first..(first + 48).min(GUARD_BYTES)];
+    let hex: String = shown.iter().map(|b| format!("{b:02x}")).collect();
+    let text: String = shown.iter().map(|&b| if (0x20..0x7f).contains(&b) { b as char } else { '.' }).collect();
+    log::warn!("DIAG: guard at {at:#x} corrupted ({place}): bytes {first}..={last}: {hex} \"{text}\"");
+    block.fill(0xA5);
+}
+
+pub fn stack_start() -> usize { unsafe { sys::pxTaskGetStackStart(std::ptr::null_mut()) as usize } }
