@@ -258,6 +258,8 @@ fn modes_everywhere_bindings_win_for_the_kinds_they_cover() {
     assert_eq!(copilot.max_taps(Finger::Middle, HostKind::Mac), 3, "middle taps wait for call:toggle's third");
     assert_eq!(set.menu.get(&'h'), Some(&Action::Profile(ProfileTarget::Home)));
     assert_eq!(home.buzz, set.pattern("home").unwrap());
+    assert_eq!(copilot.focus, Some(Chord { modifiers: modifiers::ALT, usage: 0x13 }));
+    assert_eq!(home.focus, None);
 }
 
 #[test]

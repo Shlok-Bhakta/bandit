@@ -13,7 +13,7 @@
   "profiles": [
     { "id": "base", "name": "Home", "buzz": "home",
       "gestures": { "middle.hold": "mouse:point", "flick.up": { "phone": "mouse:button7" }, "flick.down": "media:volumeDown", "flick.right": "host:next" } },
-    { "id": "copilot", "name": "Copilot", "buzz": 2, "hosts": ["computer"], "apps": ["com.github.copilot"],
+    { "id": "copilot", "name": "Copilot", "buzz": 2, "hosts": ["computer"], "apps": ["com.github.copilot"], "focus": "alt+p",
       "gestures": { "swipe.down": "key:pagedown", "middle.doubleTap": "profile:previous" } }
   ]
 }

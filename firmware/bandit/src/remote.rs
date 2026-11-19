@@ -723,6 +723,9 @@ impl Remote {
         // Chosen by hand: it stays until the next app that a profile lists. Up into the app's
         // profile, it follows the app as the app's own switch would (out when the app is).
         host.home = if target == ProfileTarget::App { host.stack.last().cloned() } else { None };
+        // Its app to the front (`focus`), unless it's there already.
+        let in_front = host.app.as_deref().is_some_and(|app| profile.apps.iter().any(|a| a.eq_ignore_ascii_case(app)));
+        let focus = profile.focus.filter(|_| active && kind.is_computer() && !in_front && target != ProfileTarget::App);
         let (addr, name) = (host.addr, host.name.clone());
         if let Some(i) = addr.and_then(|addr| state.known_index(addr)) { state.known[i].profile = profile.id.clone(); }
         if active { state.profile_switched = Some(profile.buzz.clone()); }
@@ -730,6 +733,7 @@ impl Remote {
         drop(state);
         self.save_known();
         info!("PROFILE: {name} is in {} ({})", profile.name, profile.id);
+        if let Some(chord) = focus { self.send(Action::Key { modifiers: chord.modifiers, usage: chord.usage }); }
         Ok(())
     }
 

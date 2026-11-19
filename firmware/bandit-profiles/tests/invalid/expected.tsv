@@ -41,3 +41,5 @@ chain-letter.json	profiles[0].gestures.chain.ux
 chain-one-swipe.json	everywhere.chain.u
 chain-too-long.json	profiles[0].gestures.chain.udlrud
 hold-on-chain.json	profiles[0].gestures.chain.uu
+focus-key.json	profiles[0].focus
+focus-on-phone.json	profiles[0].focus

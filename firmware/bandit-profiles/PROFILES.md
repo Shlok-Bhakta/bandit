@@ -84,6 +84,7 @@ earlier firmware did.
 | `pointer` | optional | Pinch, hold and move the wrist moves the mouse pointer (computers; an iPhone with AssistiveTouch on, firmware 0.16). The dial and flicks are off where it points |
 | `gestures` | optional | Gesture → action, below |
 | `apps` | optional | Up to 16 Mac apps by bundle id (`com.google.Chrome`): a computer switches to this profile while one is in front (below). Each 1–64 of `A`–`Z`, `a`–`z`, `0`–`9`, `.`, `_`, `-`; an app in one profile only; only in a profile for computers |
+| `focus` | optional | A key, like `key:` takes it (`alt+p`): pressed on the computer when you switch to this profile yourself (the menu, a chain, `profile:<id>`, `profile:back`) and none of its `apps` is in front. A window manager's shortcut for the app (AeroSpace's `alt-p = 'focus …'`) brings the app there with the profile. Not when the profile follows the app. Only in a profile for computers (firmware 0.24) |
 
 The app may add its own fields, like `description` or `symbol` (an SF Symbol). The dongle ignores
 them, but they count towards the size limit. `color` (`#rrggbb`) is the app's too, and the

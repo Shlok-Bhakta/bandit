@@ -556,6 +556,9 @@ pub struct Profile {
     pub gestures: Bindings,
     /// Computer apps (Mac bundle ids) that switch a computer to this profile while in front.
     pub apps: Vec<String>,
+    /// Pressed on the computer when you switch to this profile yourself and its app isn't already
+    /// in front: a window manager's shortcut for the app (AeroSpace's `alt+p`) brings it there.
+    pub focus: Option<Chord>,
     /// The set's `everywhere` bindings (shared by every profile): they win over this profile's
     /// own, for the kinds of host they cover.
     pub everywhere: Arc<Bindings>,
@@ -732,6 +735,8 @@ struct RawProfile {
     gestures: BTreeMap<String, Value>,
     #[serde(default)]
     apps: Vec<String>,
+    #[serde(default)]
+    focus: Option<String>,
     /// The app's own colour for it (`#rrggbb`): the dongle's screen and light use it too.
     #[serde(default)]
     color: Option<Value>,
@@ -787,10 +792,15 @@ impl RawFile {
             }
             let computer = hosts.is_empty() || hosts.iter().any(|h| [HostKind::Mac, HostKind::Windows, HostKind::Linux].iter().any(|k| h.matches(*k)));
             if !raw.apps.is_empty() && !computer { return Err(Error::new(format!("{at}.apps"), "apps are for computers, and this profile isn't")); }
+            let focus = match &raw.focus {
+                None => None,
+                Some(_) if !computer => return Err(Error::new(format!("{at}.focus"), "focus is a computer's shortcut, and this profile isn't for computers")),
+                Some(text) => Some(parse_chord(text).map_err(|m| Error::new(format!("{at}.focus"), m))?),
+            };
             let gestures = parse_gestures(&raw.gestures, &names, &format!("{at}.gestures"))?;
             profiles.push(Profile {
                 id: raw.id.clone(), name: raw.name.clone(), buzz, hosts,
-                typing: raw.typing, pointer: raw.pointer, gestures, apps: raw.apps.clone(), everywhere: everywhere.clone(),
+                typing: raw.typing, pointer: raw.pointer, gestures, apps: raw.apps.clone(), focus, everywhere: everywhere.clone(),
                 color: raw.color.as_ref().and_then(Value::as_str).and_then(parse_color),
             });
         }

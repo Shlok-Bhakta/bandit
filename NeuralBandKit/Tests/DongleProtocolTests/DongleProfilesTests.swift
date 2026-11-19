@@ -115,6 +115,7 @@ enum ProfileVectors {
         #expect(set.menu["h"] == .profile(.home))
         #expect(home.buzz == set.buzzes["home"])
         #expect(set.everywhere.count == 3 && home.everywhere == set.everywhere)
+        #expect(copilot.focus == Chord(modifiers: Chord.alt, usage: 0x13) && home.focus == nil)
 
         // The app's own copy picks the same way, and keeps everywhere as everywhere.
         let editable = try GestureProfileSet.decode(data)

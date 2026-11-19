@@ -302,6 +302,8 @@ public struct ParsedProfileSet: Equatable, Sendable {
         public var gestures: [ProfileGesture: Binding]
         /// Mac bundle ids that switch a computer to it while they're in front.
         public var apps: [String] = []
+        /// Pressed on the computer when you switch to it yourself and its app isn't in front.
+        public var focus: Chord?
         /// The set's `everywhere` bindings: they win over this profile's own, for the kinds of host
         /// they cover.
         public var everywhere: [ProfileGesture: Binding] = [:]
@@ -348,6 +350,7 @@ private struct RawFile {
         var pointer: Bool
         var gestures: JSONObject
         var apps: [String]
+        var focus: String?
     }
 
     var format: String
@@ -420,7 +423,7 @@ private struct RawFile {
         guard let list = fields["profiles"] else { throw Self.invalid("missing field `profiles`") }
         guard let items = list.array else { throw Self.invalid("invalid type: \(list.typeName), expected a sequence (`profiles`)") }
         profiles = try items.map { item in
-            let fields = try Self.fields(item, ["id", "name", "buzz", "hosts", "typing", "pointer", "gestures", "apps"], what: "a profile")
+            let fields = try Self.fields(item, ["id", "name", "buzz", "hosts", "typing", "pointer", "gestures", "apps", "focus"], what: "a profile")
             let buzz = fields["buzz"] ?? .null
             var hosts: [String] = []
             if let value = fields["hosts"] {
@@ -432,13 +435,15 @@ private struct RawFile {
                 guard let list = value.array else { throw Self.invalid("invalid type: \(value.typeName), expected a sequence (`apps`)") }
                 apps = try list.map { try Self.string($0, "apps") }
             }
+            // Option<String>: null is none.
+            let focus = try fields["focus"].flatMap { $0 == .null ? nil : try Self.string($0, "focus") }
             var gestures = JSONObject()
             if let value = fields["gestures"] {
                 guard let object = value.object else { throw Self.invalid("invalid type: \(value.typeName), expected a map (`gestures`)") }
                 gestures = object
             }
             return Profile(id: try Self.string(fields["id"], "id"), name: try Self.string(fields["name"], "name"), buzz: buzz, hosts: hosts,
-                           typing: try Self.bool(fields["typing"], "typing"), pointer: try Self.bool(fields["pointer"], "pointer"), gestures: gestures, apps: apps)
+                           typing: try Self.bool(fields["typing"], "typing"), pointer: try Self.bool(fields["pointer"], "pointer"), gestures: gestures, apps: apps, focus: focus)
         }
     }
 
@@ -490,9 +495,17 @@ private struct RawFile {
             }
             let computer = hosts.isEmpty || hosts.contains { host in [.mac, .windows, .linux].contains { host.matches($0) } }
             if !raw.apps.isEmpty && !computer { throw ProfileError("\(at).apps", "apps are for computers, and this profile isn't") }
+            var focus: Chord?
+            if let text = raw.focus {
+                if !computer { throw ProfileError("\(at).focus", "focus is a computer's shortcut, and this profile isn't for computers") }
+                switch F.parseChord(text) {
+                case .success(let chord): focus = chord
+                case .failure(let error): throw ProfileError("\(at).focus", error.message)
+                }
+            }
             let gestures = try F.parseGestures(raw.gestures, ids: ids, path: "\(at).gestures", buzzes: patterns)
             parsed.append(.init(id: raw.id, name: raw.name, buzz: buzz, hosts: hosts, typing: raw.typing, pointer: raw.pointer, gestures: gestures, apps: raw.apps,
-                                everywhere: everywhere))
+                                focus: focus, everywhere: everywhere))
         }
         var menu: [String: ProfileAction] = [:]
         for member in self.menu.sortedUnique {
