@@ -9,9 +9,9 @@ CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
 # everything is: QIO at 80 MHz (`make flash` passes 80 MHz; espflash's default was 40) made the
 # band's packets 5x faster than DIO at 40 (0.15.2's `bench`). The bootloader switches to QIO.
 CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
-# Constants are read from flash through a data cache: 16 KB of it (32 by default) leaves 16 KB
-# more heap, and bench's packets and swipe decoding didn't slow (0.23.4).
-CONFIG_ESP32S3_DATA_CACHE_16KB=y
+# The data cache stays 32 KB: IDF's 16 KB option makes the other 16 KB heap through the cache
+# (at 0x3C000000), which is unreadable while flash is written, and 0.23.4 crashed so during a
+# serial update (free() of a pointer "outside heap areas").
 # Full speed (the dongle is on USB power): the band session's key exchange is CPU-bound.
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
 
