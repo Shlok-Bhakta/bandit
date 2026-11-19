@@ -4,6 +4,9 @@
 
 use swipe::ideal_path;
 
+mod blind;
+pub use blind::*;
+
 pub struct Rng(u64);
 
 impl Rng {
@@ -245,6 +248,26 @@ pub fn logged_traces(log: &str) -> Vec<Vec<[f32; 2]>> {
         }
     }
     traces
+}
+
+/// Each logged trace's label (`logged_traces`' order): the word a `SWIPE label: <word>` line
+/// (the Cardputer's swipe lab) asked for before it, if any; a label is used once.
+pub fn logged_labels(log: &str) -> Vec<Option<&str>> {
+    let (mut labels, mut pending, mut started) = (Vec::new(), None, false);
+    for line in log.lines() {
+        if let Some(word) = line.split("SWIPE label: ").nth(1) {
+            pending = word.split_whitespace().next();
+            continue;
+        }
+        let Some(rest) = line.split("SWIPE trace ").nth(1) else { continue };
+        let Some((index, _)) = rest.split_once(": ") else { continue };
+        let Ok(index) = index.trim().parse::<usize>() else { continue };
+        if index == 0 || !started {
+            labels.push(pending.take());
+            started = true;
+        }
+    }
+    labels
 }
 
 /// A trace as the firmware logs it (controller.rs `decode_swipe`): 50 points a line, two decimals.

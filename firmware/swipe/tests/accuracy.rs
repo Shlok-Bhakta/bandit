@@ -12,12 +12,14 @@ use swipe::{Decoder, LEXICON};
 
 const CLEAN: Noise = Noise { name: "none", aim: 0.0, jitter: 0.0, overshoot: 0.0, drift: 0.0, rounding: 0 };
 
-/// Floors (top-1, top-3), per level, for the 300 most common words and the rarer sample.
+/// Floors (top-1, top-3), per level, for the 300 most common words and the rarer sample. Since
+/// the blind work (BENCH.md) the decoder trusts the word list more on a noisy trace, which costs
+/// these rarer words 5-9 points at low and medium noise (this model has no tremor or wander).
 const FLOORS: [(&str, [f32; 2], [f32; 2]); 4] = [
-    ("none", [0.77, 0.88], [0.75, 0.86]),
-    ("low", [0.68, 0.83], [0.61, 0.75]),
-    ("medium", [0.49, 0.65], [0.42, 0.57]),
-    ("high", [0.30, 0.46], [0.23, 0.38]),
+    ("none", [0.77, 0.88], [0.77, 0.86]),
+    ("low", [0.64, 0.81], [0.55, 0.70]),
+    ("medium", [0.47, 0.64], [0.39, 0.53]),
+    ("high", [0.33, 0.51], [0.25, 0.40]),
 ];
 
 #[test]
@@ -47,9 +49,9 @@ fn accuracy_floors() {
 
 /// Floors (top-1, top-3) over a keyboard on screen with the location channel, per level.
 const SCREEN_FLOORS: [(&str, [f32; 2], [f32; 2]); 3] = [
-    ("low", [0.91, 0.97], [0.89, 0.96]),
-    ("medium", [0.75, 0.87], [0.73, 0.87]),
-    ("high", [0.49, 0.69], [0.45, 0.65]),
+    ("low", [0.92, 0.97], [0.91, 0.96]),
+    ("medium", [0.79, 0.90], [0.74, 0.90]),
+    ("high", [0.56, 0.73], [0.50, 0.66]),
 ];
 
 #[test]

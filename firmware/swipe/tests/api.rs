@@ -97,7 +97,7 @@ fn clean_swipes_decode_whatever_their_size_turn_and_place() {
 
 #[test]
 fn moving_or_scaling_a_trace_changes_nothing() {
-    let d = Decoder::new(LEXICON);
+    let mut d = Decoder::new(LEXICON);
     let mut rng = common::Rng::new(11);
     for word in ["the", "would", "people", "commit"] {
         let trace = common::synth(word, &mut rng, &common::LEVELS[1]);
@@ -166,6 +166,47 @@ fn location_tells_apart_what_shape_cannot() {
         if n > 0 && out[0].unwrap().word == word { shape_right += 1 }
     }
     assert!(shape_right < list.len(), "shape alone got them all: the test shows nothing");
+}
+
+#[test]
+fn labels_go_with_the_next_trace() {
+    let mut rng = common::Rng::new(3);
+    let (a, b) = (common::synth_on_screen("people", &mut rng, &common::SCREEN_LEVELS[0]), common::synth_on_screen("the", &mut rng, &common::SCREEN_LEVELS[0]));
+    let log = format!("I (1) x: SWIPE label: people\n{}{}I (2) x: SWIPE label: the\nI (3) x: SWIPE label: and\n", common::log_lines(&a), common::log_lines(&b));
+    assert_eq!(common::logged_labels(&log), vec![Some("people"), None]);
+}
+
+/// The one real trace logged (eyes-on, over the Cardputer's keyboard) still reads and decodes.
+#[test]
+fn the_logged_trace_decodes() {
+    let traces = common::logged_traces(include_str!("fixtures/loved-eyes-on.log"));
+    assert_eq!(traces.len(), 1);
+    assert_eq!(traces[0].len(), 388);
+    let mut out = [None; 5];
+    let n = Decoder::glanced(LEXICON).decode(&traces[0], &mut out);
+    assert!(words(&out, n).contains(&"loved"), "{:?}", words(&out, n));
+}
+
+/// Kept words teach the decoder a person's keyboard: its size, squash and turn come out near
+/// theirs, and the prior's σ shrinks.
+#[test]
+fn habits_learn_the_hand() {
+    let mut d = Decoder::new(LEXICON);
+    let mut rng = common::Rng::new(11);
+    let hand = common::Hand { key: 1.2, aspect: 0.8, turn: 0.15, aim: 0.25, tremor: 0.03, tremor_hz: 10.0, speed: 6.0 };
+    let mut habits = swipe::Habits::default();
+    assert!(habits.prior().is_none());
+    for w in ["people", "would", "there", "about", "think", "keyboard", "from", "your", "what", "which", "their", "after"] {
+        let trace = common::synth_blind(w, &mut rng, &common::BLIND, &hand);
+        d.prior = habits.prior();
+        if let Some(f) = d.measure(&trace, w) { habits.learn(&f) }
+    }
+    let p = habits.prior().expect("learnt");
+    // Trace units are on-screen key widths (3.5°): this hand's keys are 1.2° (ln ≈ −1.07), and
+    // a trace runs a little longer than its path (hooks, overshoot).
+    assert!((p.scale[0] - (1.2f32 / 3.5).ln()).abs() < 0.35 && p.scale[1] < 0.3, "{p:?}");
+    assert!((p.aspect[0] - 0.8f32.ln()).abs() < 0.3, "{p:?}");
+    assert!((p.turn[0] - 0.15).abs() < 0.12, "{p:?}");
 }
 
 #[test]

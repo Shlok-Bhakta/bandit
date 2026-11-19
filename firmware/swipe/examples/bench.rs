@@ -35,6 +35,10 @@ fn knobs(mut d: Decoder<'_>) -> Decoder<'_> {
     d.location_ends = knob("LOC_ENDS", d.location_ends);
     d.location_gate = knob("LOC_GATE", d.location_gate);
     d.location_warp = knob("LOC_WARP", d.location_warp);
+    d.smoothing_passes = knob("PASSES", d.smoothing_passes);
+    d.drift = knob("DRIFT", d.drift);
+    d.noise_share = knob("NOISE", d.noise_share);
+    d.variance_range = [knob("VAR_LO", d.variance_range[0]), knob("VAR_HI", d.variance_range[1])];
     d
 }
 

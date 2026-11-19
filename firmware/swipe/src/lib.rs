@@ -22,7 +22,13 @@
 //! then get their path built point by point, corners rounded, and compared with a little time
 //! warping, which forgives a stroke that overshoots or misses a key's place along the path.
 //!
-//! `no_std`, no allocation and no dependencies: about 6 KB of stack, and the lexicon is borrowed,
+//! Eyes-free, the trace is small and the hand's idea of the keyboard wanders: the trace is
+//! smoothed of tremor, a slow drift is fitted with every word, and [`Habits`] learns the person's
+//! keyboard (its size, squash and turn) from the words they kept, which [`Decoder::prior`] then
+//! narrows the fit to. Over a keyboard on screen that may not be looked at, [`Decoder::glanced`]
+//! makes where the trace runs a soft prior. BENCH.md is the blind benchmark.
+//!
+//! `no_std`, no allocation and no dependencies: about 8 KB of stack, and the lexicon is borrowed,
 //! so it can stay in flash.
 
 #![no_std]
@@ -62,6 +68,9 @@ pub const LOCATION_ENDS: f32 = 2.0;
 /// A word whose first or last key is further than this (key widths) from the trace's start or end
 /// is not even laid out.
 pub const LOCATION_GATE: f32 = 2.0;
+/// The most where a trace runs may cost a word ([`Decoder::glanced`]): e^−cap is how likely a
+/// trace drawn over the keyboard is to run where it does by chance, against one drawn blind.
+pub const LOCATION_CAP: f32 = 4.0;
 /// How far (points of [`POINTS`]) the location comparison may shift the trace along the path: an
 /// overshoot or a stroke slow to leave its first key puts its points a few places along. Worth
 /// 3–4 points of top-1 over lockstep at medium noise.
@@ -138,7 +147,7 @@ pub fn normalize(points: &mut [[f32; 2]]) -> f32 {
 /// Resamples a polyline to `out.len()` points evenly spaced along its length, first and last
 /// kept, so that a trace drawn fast or slow, or sampled unevenly, gives the same points.
 pub fn resample(points: &[[f32; 2]], out: &mut [[f32; 2]]) {
-    resample_by(points.len(), |i| points[i], polyline_length(points.len(), |i| points[i]), out)
+    resample_by(points.len(), |i| points[i], polyline_length(points.len(), |i| points[i]), out, &mut [])
 }
 
 /// √x to about 5e-6 relative, from the bit trick and two Newton steps: core has no square root
@@ -170,6 +179,19 @@ fn ln(x: f32) -> f32 {
     let u = m - 1.0;
     let lm = u * (0.997_123_7 + u * (-0.470_003_4 + u * (0.224_309_7 + u * -0.058_413_7)));
     e * core::f32::consts::LN_2 + lm
+}
+
+/// ln x for any x > 0 ([`ln`] of x or of 1/x).
+fn ln_any(x: f32) -> f32 { if x >= 1.0 { ln(x) } else { -ln(recip(x.max(1e-30))) } }
+
+/// eˣ for |x| < 4 or so: the series of x/16, squared four times. A few per decode.
+fn exp(x: f32) -> f32 {
+    let y = x * (1.0 / 16.0);
+    let mut e = 1.0 + y * (1.0 + y * (0.5 + y * (1.0 / 6.0 + y * (1.0 / 24.0))));
+    for _ in 0..4 {
+        e *= e;
+    }
+    e
 }
 
 /// sin and cos of a small angle (|a| < 1 rad) by their series: one per decode.
@@ -213,16 +235,20 @@ fn polyline_length(n: usize, point: impl Fn(usize) -> [f32; 2]) -> f32 {
     len
 }
 
-/// [`resample`] over points produced on demand (so the trace can be smoothed as it is read, with no copy).
-fn resample_by(n: usize, point: impl Fn(usize) -> [f32; 2], length: f32, out: &mut [[f32; 2]]) {
+/// [`resample`] over points produced on demand (so the trace can be smoothed as it is read, with
+/// no copy). `times`, unless empty, gets each point's place in the input (a fractional index): when
+/// the hand was there.
+fn resample_by(n: usize, point: impl Fn(usize) -> [f32; 2], length: f32, out: &mut [[f32; 2]], times: &mut [f32]) {
     let m = out.len();
     if m == 0 || n == 0 { return }
+    let timed = times.len() >= m;
     let first = point(0);
     out[0] = first;
+    if timed { times[0] = 0.0 }
     let step = length / (m - 1).max(1) as f32;
     let mut filled = 1;
     if step > 0.0 {
-        let (mut prev, mut i) = (first, 1);
+        let (mut prev, mut i, mut at) = (first, 1, 0.0f32);
         let mut cur = if n > 1 { point(1) } else { first };
         let mut walked = 0.0;
         while i < n && filled < m - 1 {
@@ -230,35 +256,82 @@ fn resample_by(n: usize, point: impl Fn(usize) -> [f32; 2], length: f32, out: &m
             if walked + d >= step && d > 0.0 {
                 let t = (step - walked) * recip(d);
                 prev = [prev[0] + t * (cur[0] - prev[0]), prev[1] + t * (cur[1] - prev[1])];
+                at += t * (i as f32 - at);
                 out[filled] = prev;
+                if timed { times[filled] = at }
                 filled += 1;
                 walked = 0.0;
             } else {
                 walked += d;
                 prev = cur;
+                at = i as f32;
                 i += 1;
                 if i < n { cur = point(i) }
             }
         }
     }
     let last = point(n - 1);
-    for p in &mut out[filled..] {
+    for (j, p) in out.iter_mut().enumerate().skip(filled) {
         *p = last;
+        if timed { times[j] = (n - 1) as f32 }
     }
 }
 
-/// The mean of the trace's samples within `half` of sample `i`: takes the jitter out before
-/// resampling, which would otherwise spend its points on zigzags.
-fn smoothed(trace: &[[f32; 2]], i: usize, half: usize) -> [f32; 2] {
-    let lo = i.saturating_sub(half);
-    let hi = (i + half).min(trace.len() - 1);
-    let (mut x, mut y) = (0.0, 0.0);
-    for p in &trace[lo..=hi] {
-        x += p[0];
-        y += p[1];
+/// Most points of the smoothed trace the decoder keeps (a longer trace is read at evenly spaced
+/// samples): plenty for 32 points along its length, and 1.3 KB of stack.
+pub const DENSE: usize = 160;
+/// The longest smoothing kernel, in samples.
+const KERNEL: usize = 97;
+
+/// The trace low-passed and thinned to at most [`DENSE`] points: `passes` moving averages of
+/// `2·half + 1` samples (one is a box; three is close to a Gaussian, σ ≈ half), renormalised at
+/// the ends. Tremor (8–12 Hz) is what a small, eyes-free stroke is most made of after its shape;
+/// resampling along its length would otherwise spend its points on the zigzags.
+struct Dense {
+    at: [[f32; 2]; DENSE],
+    n: usize,
+}
+
+impl Dense {
+    fn new(trace: &[[f32; 2]], half: usize, passes: usize) -> Self {
+        let mut kernel = [0.0f32; KERNEL];
+        let passes = passes.max(1);
+        let half = half.min((KERNEL - 1) / (2 * passes));
+        let mut len = 1;
+        kernel[0] = 1.0;
+        for _ in 0..passes {
+            // Convolve with a box of 2·half + 1 (running sum over the old kernel).
+            let next = len + 2 * half;
+            let mut out = [0.0f32; KERNEL];
+            for (j, o) in out.iter_mut().enumerate().take(next) {
+                let lo = j.saturating_sub(2 * half);
+                *o = kernel[lo..=j.min(len - 1)].iter().sum();
+            }
+            kernel = out;
+            len = next;
+        }
+        let reach = (len - 1) / 2;
+        let n = trace.len();
+        let m = n.min(DENSE);
+        let mut at = [[0.0; 2]; DENSE];
+        for (k, p) in at.iter_mut().enumerate().take(m) {
+            let i = if m > 1 { (k * (n - 1) + (m - 1) / 2) / (m - 1) } else { 0 };
+            let (mut x, mut y, mut w) = (0.0, 0.0, 0.0);
+            let lo = i.saturating_sub(reach);
+            let hi = (i + reach).min(n - 1);
+            for (j, q) in trace[lo..=hi].iter().enumerate() {
+                let c = kernel[j + lo + reach - i];
+                x += c * q[0];
+                y += c * q[1];
+                w += c;
+            }
+            let inv = recip(w);
+            *p = [x * inv, y * inv];
+        }
+        Dense { at, n: m }
     }
-    let n = recip((hi - lo + 1) as f32);
-    [x * n, y * n]
+
+    fn length(&self) -> f32 { polyline_length(self.n, |i| self.at[i]) }
 }
 
 /// One [1 2 1]/4 pass along a path (ends kept): corner rounding. Each pass adds a variance of
@@ -284,26 +357,40 @@ struct Trace {
     /// parts (Σ dᵢ·(wᵢ₊₁ − wᵢ) = Σ wᵢ·(dᵢ₋₁ − dᵢ)), so a path's steps never need forming.
     g: [[f32; 2]; POINTS],
     k: f32,
-    /// 1 / (Σ|p|² + Σ|d|²): one over the most there is to explain.
+    /// 1 / (Σ|p|² + Σ|d|² − what drift explains): one over the most there is to explain.
     inv_energy: f32,
+    /// Drift ([`Decoder::drift`]): the time regressor (when each point was drawn, centred) for the
+    /// points and for the steps (times k), and the two in one as `g` is (ρ, so a path's Σ ρ·w is
+    /// its part along it); the ridge's c = q / Σ r², and the trace's own Σ r·(points, steps).
+    rp: [f32; POINTS],
+    rd: [f32; POINTS],
+    rho: [f32; POINTS],
+    c: f32,
+    r_trace: [f32; 2],
 }
 
 impl Trace {
     /// The smoothed trace resampled and normalized; `None` if it has no extent.
     #[cfg(test)]
-    fn new(trace: &[[f32; 2]], half: usize, length: f32, tangent_weight: f32) -> Option<Self> {
+    fn new(trace: &[[f32; 2]], length: f32, tangent_weight: f32) -> Option<Self> {
         let mut p = [[0.0; 2]; POINTS];
-        resample_by(trace.len(), |i| smoothed(trace, i, half), length, &mut p);
-        Self::normalized(p, tangent_weight)
+        let mut times = [0.0; POINTS];
+        resample_by(trace.len(), |i| trace[i], length, &mut p, &mut times);
+        Self::normalized(p, tangent_weight, &times, 0.5)
     }
 
     /// The resampled trace normalized; `None` if it has no extent.
-    fn normalized(mut p: [[f32; 2]; POINTS], tangent_weight: f32) -> Option<Self> {
+    fn normalized(mut p: [[f32; 2]; POINTS], tangent_weight: f32, times: &[f32; POINTS], drift: f32) -> Option<Self> {
         if normalize(&mut p) == 0.0 { return None }
-        Some(Self::from_points(p, tangent_weight))
+        Some(Self::from_points(p, tangent_weight, times, drift))
     }
 
-    fn from_points(p: [[f32; 2]; POINTS], tangent_weight: f32) -> Self {
+    /// The trace's points and steps, and what a fit multiplies a path by. With `drift` (q in
+    /// [0, 1)), a slow wander of the hand's keyboard, a velocity v times when each point was drawn,
+    /// is fitted along with the path, ridge-penalised (λ = Σr²·(1/q − 1)): eliminating v leaves
+    /// the trace less its shrunken part along time, and each path's energy less its own (by Σ ρ·w),
+    /// so it costs the first look a running sum more, nothing else.
+    fn from_points(p: [[f32; 2]; POINTS], tangent_weight: f32, times: &[f32; POINTS], drift: f32) -> Self {
         let mut d = [[0.0; 2]; POINTS];
         let mut dd = 0.0;
         for i in 0..POINTS - 1 {
@@ -316,14 +403,43 @@ impl Trace {
             q[0] *= k;
             q[1] *= k;
         }
-        let mut g = [[0.0; 2]; POINTS];
+        // Drift: the regressor, and the trace with its shrunken part along it taken out (for g).
+        let mean = times.iter().sum::<f32>() * const { 1.0 / POINTS as f32 };
+        let (mut rp, mut rd) = ([0.0; POINTS], [0.0; POINTS]);
+        let mut rr = 0.0;
         for i in 0..POINTS {
-            let before = if i > 0 { d[i - 1] } else { [0.0; 2] };
-            let after = if i < POINTS - 1 { d[i] } else { [0.0; 2] };
-            g[i] = [p[i][0] + k * (before[0] - after[0]), p[i][1] + k * (before[1] - after[1])];
+            rp[i] = times[i] - mean;
+            if i < POINTS - 1 { rd[i] = k * (times[i + 1] - times[i]) }
+            rr += rp[i] * rp[i] + rd[i] * rd[i];
+        }
+        let c = if drift > 0.0 && rr > 1e-12 { drift.min(0.99) * recip(rr) } else { 0.0 };
+        let mut r_trace = [0.0; 2];
+        for i in 0..POINTS {
+            for a in 0..2 {
+                r_trace[a] += rp[i] * p[i][a] + if i < POINTS - 1 { rd[i] * d[i][a] } else { 0.0 };
+            }
+        }
+        let (cx, cy) = (c * r_trace[0], c * r_trace[1]);
+        let mut g = [[0.0; 2]; POINTS];
+        let mut rho = [0.0; POINTS];
+        let less = |i: usize| if i < POINTS - 1 { [d[i][0] - rd[i] * cx, d[i][1] - rd[i] * cy] } else { [0.0; 2] };
+        for i in 0..POINTS {
+            let before = if i > 0 { less(i - 1) } else { [0.0; 2] };
+            let after = less(i);
+            let q = [p[i][0] - rp[i] * cx, p[i][1] - rp[i] * cy];
+            g[i] = [q[0] + k * (before[0] - after[0]), q[1] + k * (before[1] - after[1])];
+            rho[i] = rp[i] + k * (if i > 0 { rd[i - 1] } else { 0.0 } - rd[i]);
         }
         d[POINTS - 1] = d[POINTS - 2];
-        Trace { p, d, g, k, inv_energy: 1.0 / (pp + k * k * dd) }
+        let energy = pp + k * k * dd - c * (r_trace[0] * r_trace[0] + r_trace[1] * r_trace[1]);
+        Trace { p, d, g, k, inv_energy: 1.0 / energy, rp, rd, rho, c, r_trace }
+    }
+
+    /// The drift fitted along with a path whose Σ ρ·w is `rw`, mapped by `f`: c·(r·trace − M·rw).
+    fn drift(&self, rw: [f32; 2], f: &Fit) -> [f32; 2] {
+        let (x, y) = (rw[0] * f.sx, rw[1] * f.sy);
+        let m = [f.cos * x - f.sin * y, f.sin * x + f.cos * y];
+        [self.c * (self.r_trace[0] - m[0]), self.c * (self.r_trace[1] - m[1])]
     }
 }
 
@@ -336,19 +452,24 @@ impl Trace {
 struct Quick {
     s0: [[f32; 2]; POINTS + 1],
     s1: [[f32; 2]; POINTS + 1],
+    /// The same for ρ ([`Trace::rho`]): r[i] = (Σ_{l<i} ρₗ, Σ_{l<i} l·ρₗ).
+    r: [[f32; 2]; POINTS + 1],
+    c: f32,
     k: f32,
     inv_energy: f32,
 }
 
 impl Quick {
-    fn new(p: [[f32; 2]; POINTS], tangent_weight: f32) -> Self {
-        let t = Trace::from_points(p, tangent_weight);
+    fn new(p: [[f32; 2]; POINTS], tangent_weight: f32, times: &[f32; POINTS], drift: f32) -> Self {
+        let t = Trace::from_points(p, tangent_weight, times, drift);
         let (mut s0, mut s1) = ([[0.0; 2]; POINTS + 1], [[0.0; 2]; POINTS + 1]);
+        let mut r = [[0.0; 2]; POINTS + 1];
         for (i, h) in t.g.iter().enumerate() {
             s0[i + 1] = [s0[i][0] + h[0], s0[i][1] + h[1]];
             s1[i + 1] = [s1[i][0] + i as f32 * h[0], s1[i][1] + i as f32 * h[1]];
+            r[i + 1] = [r[i][0] + t.rho[i], r[i][1] + i as f32 * t.rho[i]];
         }
-        Quick { s0, s1, k: t.k, inv_energy: t.inv_energy }
+        Quick { s0, s1, r, c: t.c, k: t.k, inv_energy: t.inv_energy }
     }
 }
 
@@ -359,6 +480,8 @@ struct Sums {
     s: [[f32; 2]; 2],
     wxx: f32,
     wyy: f32,
+    /// Σ ρ·w ([`Trace::rho`]), already taken out of the energies; for the drift.
+    rw: [f32; 2],
 }
 
 /// The sums for a path given point by point.
@@ -366,7 +489,10 @@ fn sums(t: &Trace, w: &[[f32; 2]; POINTS]) -> Sums {
     let mut s = [[0.0; 2]; 2];
     let (mut mx, mut my, mut xx, mut yy, mut dxx, mut dyy) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
     let mut prev = w[0];
-    for (&[gx, gy], &[wx, wy]) in t.g.iter().zip(w) {
+    let mut rw = [0.0; 2];
+    for ((&[gx, gy], &[wx, wy]), &r) in t.g.iter().zip(w).zip(&t.rho) {
+        rw[0] += r * wx;
+        rw[1] += r * wy;
         s[0][0] += gx * wx;
         s[1][0] += gy * wx;
         s[0][1] += gx * wy;
@@ -381,7 +507,8 @@ fn sums(t: &Trace, w: &[[f32; 2]; POINTS]) -> Sums {
         prev = [wx, wy];
     }
     let (k2, inv_n) = (t.k * t.k, 1.0 / POINTS as f32);
-    Sums { s, wxx: xx - mx * mx * inv_n + k2 * dxx, wyy: yy - my * my * inv_n + k2 * dyy }
+    let (wxx, wyy) = (xx - mx * mx * inv_n + k2 * dxx - t.c * rw[0] * rw[0], yy - my * my * inv_n + k2 * dyy - t.c * rw[1] * rw[1]);
+    Sums { s, wxx, wyy, rw }
 }
 
 /// How a path best fits the trace: `unexplained` is the share of the trace left over, 0 a
@@ -488,8 +615,16 @@ fn quick_unexplained(inv_energy: f32, m: &Sums, limit: [f32; 2], ratio: [f32; 2]
 /// the trace), points and steps, as a share of the trace: the same unit as [`Fit::unexplained`].
 /// It forgives what even resampling gets wrong: a stroke that overshoots, cuts a corner or misses
 /// a key by a little puts the trace's points a few places along from the path's.
-fn warped_distance(t: &Trace, w: &[[f32; 2]; POINTS], f: &Fit, band: usize) -> f32 {
+fn warped_distance(t: &Trace, w: &[[f32; 2]; POINTS], f: &Fit, band: usize, rw: [f32; 2]) -> f32 {
     const INF: f32 = f32::INFINITY;
+    // The trace less the drift fitted with this path.
+    let v = t.drift(rw, f);
+    let (mut tp, mut td) = (t.p, t.d);
+    for i in 0..POINTS {
+        let j = i.min(POINTS - 2);
+        tp[i] = [tp[i][0] - v[0] * t.rp[i], tp[i][1] - v[1] * t.rp[i]];
+        td[i] = [td[i][0] - v[0] * t.rd[j], td[i][1] - v[1] * t.rd[j]];
+    }
     let mut p = *w;
     centre(&mut p);
     for q in p.iter_mut() {
@@ -508,8 +643,8 @@ fn warped_distance(t: &Trace, w: &[[f32; 2]; POINTS], f: &Fit, band: usize) -> f
         let hi = (i + band).min(POINTS - 1);
         if lo > 0 { row[lo - 1] = INF }
         for j in lo..=hi {
-            let (px, py) = (t.p[i][0] - p[j][0], t.p[i][1] - p[j][1]);
-            let (dx, dy) = (t.d[i][0] - d[j][0], t.d[i][1] - d[j][1]);
+            let (px, py) = (tp[i][0] - p[j][0], tp[i][1] - p[j][1]);
+            let (dx, dy) = (td[i][0] - d[j][0], td[i][1] - d[j][1]);
             let cost = px * px + py * py + dx * dx + dy * dy;
             let before = if i == 0 {
                 if j == 0 { 0.0 } else { row[j - 1] }
@@ -677,6 +812,7 @@ impl Keys {
         m.wxx = xx - mx * mx * inv_n + k2 * dxx;
         m.wyy = yy - my * my * inv_n + k2 * dyy;
         let ([mut s00, mut s01], [mut s10, mut s11]) = ([0.0f32; 2], [0.0f32; 2]);
+        let (mut rx, mut ry) = (0.0f32, 0.0f32);
         for r in 0..runs {
             let (b, e) = (ends[r] as usize, ends[r + 1] as usize);
             let [px, py, dx, dy] = run[r];
@@ -688,8 +824,17 @@ impl Keys {
             s01 += a0[0] * py + a1[0] * dy;
             s10 += a0[1] * px + a1[1] * dx;
             s11 += a0[1] * py + a1[1] * dy;
+            if t.c > 0.0 {
+                let r0 = t.r[e][0] - t.r[b][0];
+                let r1 = t.r[e][1] - t.r[b][1] - bf * r0;
+                rx += r0 * px + r1 * dx;
+                ry += r0 * py + r1 * dy;
+            }
         }
         m.s = [[s00, s01], [s10, s11]];
+        m.wxx -= t.c * rx * rx;
+        m.wyy -= t.c * ry * ry;
+        m.rw = [rx, ry];
         m
     }
 }
@@ -914,11 +1059,122 @@ impl Place {
     }
 }
 
+/// What the decoder expects of a person's imagined keyboard ([`Decoder::prior`]): a mean and a
+/// σ each, learnt from the words they kept ([`Habits`]); nothing is ever calibrated.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Prior {
+    /// ln(trace length / the word's path length in key widths): how big their keys are, in the trace's units.
+    pub scale: [f32; 2],
+    /// ln of their rows' pitch against their keys' width (the vertical squash).
+    pub aspect: [f32; 2],
+    /// How far their keyboard is turned, radians (anticlockwise).
+    pub turn: [f32; 2],
+}
+
+/// How a word fitted a trace ([`Decoder::measure`]), as [`Prior`] counts it: its scale, and its
+/// aspect and turn where the word's path shows them (not along one row; long enough to turn).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fitted {
+    pub scale: f32,
+    pub aspect: Option<f32>,
+    pub turn: Option<f32>,
+}
+
+/// A running mean and spread that forgets ([`HABIT_MEMORY`]): weighted Welford.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Running {
+    w: f32,
+    mean: f32,
+    m2: f32,
+}
+
+impl Running {
+    fn add(&mut self, x: f32) {
+        let k = 1.0 - 1.0 / HABIT_MEMORY;
+        self.w = self.w * k + 1.0;
+        let d = x - self.mean;
+        self.mean += d * recip(self.w);
+        self.m2 = self.m2 * k + d * (x - self.mean);
+    }
+
+    /// The mean and the σ of the next value, once seen [`HABIT_WORDS`] times: the spread is shrunk
+    /// towards `typical` (as if seen twice more), widened by the mean's own doubt, and floored.
+    fn get(&self, typical: f32, floor: f32) -> Option<[f32; 2]> {
+        if self.w < HABIT_WORDS { return None }
+        let var = (self.m2 + 2.0 * typical * typical) * recip(self.w + 1.0);
+        Some([self.mean, sqrt(var * (1.0 + recip(self.w))).max(floor)])
+    }
+}
+
+/// Once a person's keyboard is known ([`Habits`]), a word whose size would be more than this
+/// many σ off theirs is not even fitted.
+pub const SCALE_GATE: f32 = 3.0;
+/// Words remembered, about (an exponential forgetting: a person's keyboard drifts over a session).
+pub const HABIT_MEMORY: f32 = 20.0;
+/// Words kept before a habit is used.
+pub const HABIT_WORDS: f32 = 2.0;
+
+/// A person's imagined keyboard, learnt implicitly from the words they kept: how big, how squashed
+/// and how turned it is. Before [`HABIT_WORDS`] words nothing is assumed; after, [`Habits::prior`]
+/// narrows what the decoder allows and costs what strays from it, which mostly tells short words
+/// of the same shape apart by their size (`we`, `to`, `op`). A few dozen bytes; no allocation.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Habits {
+    scale: Running,
+    aspect: Running,
+    turn: Running,
+}
+
+impl Habits {
+    /// A kept word's fit ([`Decoder::measure`]).
+    pub fn learn(&mut self, f: &Fitted) {
+        self.scale.add(f.scale);
+        if let Some(a) = f.aspect { self.aspect.add(a) }
+        if let Some(t) = f.turn { self.turn.add(t) }
+    }
+
+    /// Words learnt from (forgetting: at most about [`HABIT_MEMORY`]).
+    pub fn words(&self) -> f32 { self.scale.w }
+
+    /// What to expect, once something is known (each part on its own).
+    pub fn prior(&self) -> Option<Prior> {
+        let scale = self.scale.get(0.2, 0.08)?;
+        Some(Prior {
+            scale,
+            aspect: self.aspect.get(0.15, 0.06).unwrap_or([0.0, f32::INFINITY]),
+            turn: self.turn.get(0.09, 0.035).unwrap_or([0.0, f32::INFINITY]),
+        })
+    }
+}
+
+/// The trace as every word is compared with it: resampled where it is (`at`, for the location
+/// channel), turned by the prior's turn and normalized (`t`), its length, and the fit's limits.
+struct Prepared {
+    at: [[f32; 2]; POINTS],
+    times: [f32; POINTS],
+    t: Trace,
+    length: f32,
+    squash: f32,
+    ratio: [f32; 2],
+    limit: [f32; 2],
+    turn: f32,
+}
+
+/// −ln(e^−x + e^−cap): x while well under the cap, the cap well over it (both costs, ≥ 0).
+fn soft_cap(x: f32, cap: f32) -> f32 {
+    if !cap.is_finite() { return x }
+    if x > cap + 9.0 { return cap }
+    let (lo, hi) = if x < cap { (x, cap) } else { (cap, x) };
+    lo - ln(1.0 + exp((lo - hi).max(-12.0)))
+}
+
 #[derive(Clone, Copy)]
 struct Entry<'a> {
     word: &'a str,
     cost: f32,
     prior: f32,
+    /// The second look's shape (unexplained share), costed once the shortlist's best is known.
+    shape: f32,
 }
 
 /// Inserts into a best-first list, dropping the worst if it is full; `len` is how much is used.
@@ -945,6 +1201,10 @@ pub struct Decoder<'a> {
     /// A word's shape costs `unexplained / shape_variance`, where unexplained is the share of the
     /// trace its best fit leaves (0 perfect, 1 nothing). Lower trusts the shape over frequency.
     pub shape_variance: f32,
+    /// Then the second look's variance is this times the best word's unexplained share, within
+    /// `variance_range`: a trace's own noise sets how far its shape is trusted. 0 keeps `shape_variance`.
+    pub noise_share: f32,
+    pub variance_range: [f32; 2],
     /// The vertical squash allowed, as [least, most] of the keyboard's height: wrists swinging an
     /// imaginary keyboard flatten its rows (0.5 is half height). Paths are laid out at the middle
     /// (geometric mean) and fitted within the range.
@@ -953,6 +1213,8 @@ pub struct Decoder<'a> {
     pub max_rotation: f32,
     /// Half-width of the trace's moving average, in samples (2 is 5 samples: 50 ms at 100 Hz).
     pub smoothing: usize,
+    /// How many times that moving average is applied (1 a box, 3 nearly a Gaussian).
+    pub smoothing_passes: usize,
     /// A trace shorter than this (along its length, in the trace's own units: key widths from the
     /// dongle, degrees from older ones) is a tap, not a swipe, and the lexicon's one-letter words
     /// come back, in frequency order.
@@ -991,6 +1253,16 @@ pub struct Decoder<'a> {
     pub location_ends: f32,
     pub location_gate: f32,
     pub location_warp: usize,
+    /// The most location may cost a word, softly ([`Decoder::glanced`]); INFINITY is no cap.
+    pub location_cap: f32,
+    /// How freely a slow drift of the hand's keyboard (a velocity, over the stroke's time) is
+    /// fitted along with each word: 0 not at all, towards 1 freely (a ridge: [`Trace::from_points`]).
+    /// Eyes-free, the imagined keyboard wanders (and the gyro's bias with it), most in long words.
+    pub drift: f32,
+    /// What this person's keyboard is like ([`Habits::prior`]); None assumes nothing.
+    pub prior: Option<Prior>,
+    /// How much straying from the prior costs (1 is its likelihood as is; 0 only narrows the fit).
+    pub habit_weight: f32,
 }
 
 impl<'a> Decoder<'a> {
@@ -1000,24 +1272,31 @@ impl<'a> Decoder<'a> {
         Decoder {
             lexicon,
             freq_weight: 0.6,
-            shape_variance: 0.01,
-            y_squash: [0.5, 1.1],
+            shape_variance: 0.02,
+            noise_share: 0.2,
+            variance_range: [0.01, 0.03],
+            y_squash: [0.55, 1.7],
             max_rotation: 15.0,
             smoothing: 2,
-            tap_length: 0.3,
+            smoothing_passes: 2,
+            tap_length: 0.15,
             shortlist: SHORTLIST,
             warp_band: 3,
             tangent_weight: 1.5,
             quick_tangent_weight: 1.0,
             gate: 60.0,
-            mid_gate: 0.5,
-            rounding: 0.06,
+            mid_gate: 1.0,
+            rounding: 0.04,
             location: false,
             location_variance: LOCATION_VARIANCE,
             location_tunnel: LOCATION_TUNNEL,
             location_ends: LOCATION_ENDS,
             location_gate: LOCATION_GATE,
             location_warp: LOCATION_WARP,
+            location_cap: f32::INFINITY,
+            drift: 0.6,
+            prior: None,
+            habit_weight: 0.5,
         }
     }
 
@@ -1025,33 +1304,56 @@ impl<'a> Decoder<'a> {
     /// key widths, x right from `q`'s centre, y up from the home row ([`KEYBOARD`]'s edges). The
     /// keyboard's shape is seen, so the fit allows less squash (0.8–1.2) and turn (8°); and the
     /// triangle gates are off, the location gate doing their work (they cost 1–4 points here).
+    /// The hand steers a dot it sees, so tremor and drift matter less: lighter smoothing, no drift.
     pub fn on_screen(lexicon: &'a str) -> Self {
-        Decoder { location: true, y_squash: [0.8, 1.2], max_rotation: 8.0, gate: 180.0, ..Self::new(lexicon) }
+        Decoder {
+            location: true,
+            y_squash: [0.8, 1.2],
+            max_rotation: 8.0,
+            gate: 180.0,
+            smoothing_passes: 1,
+            rounding: 0.06,
+            ..Self::new(lexicon)
+        }
+    }
+
+    /// A decoder for a keyboard on screen that may not be looked at (the dongle's: eyes-free
+    /// swipes are the point). The trace is in the keyboard's frame as for [`Decoder::on_screen`],
+    /// but the fit and gates are [`Decoder::new`]'s, and where the trace runs is only a soft prior:
+    /// it may have been drawn over the keyboard (the location channel as on screen) or anywhere
+    /// (it says nothing), so a word's location costs −ln(e^−location + e^−cap), at most
+    /// [`Decoder::location_cap`]. A trace over the keys a word's path takes still wins it the
+    /// channel's full help; one drawn blind costs every word about the cap, and shape decides.
+    /// The shape's variance stays fixed (a trace's own noise would set it against location).
+    pub fn glanced(lexicon: &'a str) -> Self {
+        Decoder { location: true, location_gate: f32::INFINITY, location_cap: LOCATION_CAP, noise_share: 0.0, ..Self::new(lexicon) }
     }
 
     /// Decodes a trace (x right, y up, any units, position and size; ~100 Hz) into `out`, best
     /// first, and returns how many it filled (the rest are set to `None`). A tap (see
-    /// [`Decoder::tap_length`]) gives the one-letter words. No allocation: 6–7 KB of stack.
+    /// [`Decoder::tap_length`]) gives the one-letter words. No allocation: about 8 KB of stack.
     pub fn decode(&self, trace: &[[f32; 2]], out: &mut [Option<Candidate<'a>>]) -> usize {
         for o in out.iter_mut() {
             *o = None;
         }
         if out.is_empty() || trace.is_empty() { return 0 }
-        let half = self.smoothing;
-        let length = polyline_length(trace.len(), |i| smoothed(trace, i, half));
-        if length < self.tap_length { return self.taps(out) }
+        let Some(p) = self.prepare(trace) else { return self.taps(out) };
+        let Prepared { at, times, ref t, length, squash, ratio, limit, .. } = p;
         let sigma = self.rounding * (POINTS - 1) as f32;
         let passes = (2.0 * sigma * sigma + 0.5) as usize;
-        let mut at = [[0.0; 2]; POINTS];
-        resample_by(trace.len(), |i| smoothed(trace, i, half), length, &mut at);
-        let Some(t) = Trace::normalized(at, self.tangent_weight) else { return self.taps(out) };
-        let quick = Quick::new(t.p, self.quick_tangent_weight);
-        let gate = Gate::new(&t, self.gate, self.mid_gate);
-        let limit = sin_cos(self.max_rotation.clamp(0.0, 45.0).to_radians());
-        let squash = sqrt(self.y_squash[0] * self.y_squash[1]);
-        let ratio = [self.y_squash[0] / squash, self.y_squash[1] / squash];
+        let quick = Quick::new(t.p, self.quick_tangent_weight, &times, self.drift);
+        let gate = Gate::new(t, self.gate, self.mid_gate);
         let per_shape = 1.0 / self.shape_variance;
         let place = self.location.then(|| Place::new(at, self, squash));
+        let habit = self.prior.filter(|_| self.habit_weight > 0.0);
+        // Each part's cost per unit², 0 where nothing is known (σ infinite).
+        let per = |sigma: f32| if sigma.is_finite() && sigma > 0.0 { 0.5 * self.habit_weight * recip(sigma * sigma) } else { 0.0 };
+        let (scale, per_scale) = habit.map_or((0.0, 0.0), |h| (h.scale[0], per(h.scale[1])));
+        let per_aspect = habit.map_or(0.0, |h| per(h.aspect[1]));
+        let per_turn = habit.map_or(0.0, |h| per(h.turn[1]));
+        let log_length = ln_any(length);
+        // A word whose size is further than SCALE_GATE σ off the person's isn't fitted.
+        let scale_gate2 = habit.map_or(f32::INFINITY, |h| h.scale[1] * h.scale[1] * SCALE_GATE * SCALE_GATE);
 
         // First look: every word, from its keys.
         let size = self.shortlist.max(out.len()).clamp(1, SHORTLIST);
@@ -1066,14 +1368,28 @@ impl<'a> Decoder<'a> {
             if !gate.ends_pass(word.as_bytes(), squash) { continue }
             if place.as_ref().is_some_and(|p| !p.ends_pass(word.as_bytes())) { continue }
             if !k.lay_out(word.as_bytes(), squash) { continue }
+            // Its size, from the layout's estimate of its length (within 4%), before the rest.
+            if per_scale > 0.0 {
+                let d = (log_length - ln_any(k.total) - scale).abs() - 0.05;
+                if d > 0.0 && d * d > scale_gate2 { continue }
+            }
             if gate.on && !gate.passes(&k) { continue }
             k.measure();
-            let located = place.as_ref().map_or(0.0, |p| p.quick(&k));
+            // The prior's size: what this word's path would make the person's keys.
+            let sized = if per_scale > 0.0 {
+                let d = log_length - ln_any(k.total) - scale;
+                if d * d > scale_gate2 { continue }
+                per_scale * d * d
+            } else { 0.0 };
+            let prior = prior + sized;
+            // Its size alone loses (or its prior did): not worth placing.
+            if used == size && list[size - 1].is_some_and(|e| e.cost <= prior) { continue }
+            let located = place.as_ref().map_or(0.0, |p| soft_cap(p.quick(&k), self.location_cap));
             // The most unexplained this word can have and still make the list.
             let worst = if used == size { list[size - 1].map_or(f32::INFINITY, |e| (e.cost - prior - located) * self.shape_variance) } else { f32::INFINITY };
             if worst <= 0.0 { continue }
             let Some(unexplained) = quick_unexplained(quick.inv_energy, &k.quick_sums(&quick), limit, ratio, worst) else { continue };
-            insert(list, &mut used, Entry { word, cost: unexplained * per_shape + located + prior, prior });
+            insert(list, &mut used, Entry { word, cost: unexplained * per_shape + located + prior, prior, shape: 0.0 });
         }
 
         // Second look: the shortlist, point by point and with warping.
@@ -1082,9 +1398,26 @@ impl<'a> Decoder<'a> {
             if !k.lay_out(e.word.as_bytes(), squash) { continue }
             k.measure();
             k.path(passes, &mut w);
-            let f = fit(t.inv_energy, &sums(&t, &w), limit, ratio);
-            let shape = if self.warp_band > 0 { warped_distance(&t, &w, &f, self.warp_band) } else { f.unexplained };
-            e.cost = shape * per_shape + place.as_ref().map_or(0.0, |p| p.cost(&w, self.location_warp)) + e.prior;
+            let m = sums(t, &w);
+            let f = fit(t.inv_energy, &m, limit, ratio);
+            let shape = if self.warp_band > 0 { warped_distance(t, &w, &f, self.warp_band, m.rw) } else { f.unexplained };
+            // The prior's aspect and turn (the path was laid out at its aspect, the trace turned by its turn).
+            let habitual = if f.sx > 0.0 && f.sy > 0.0 {
+                let a = ln_any(f.sy * recip(f.sx));
+                per_aspect * a * a + per_turn * f.sin * f.sin
+            } else { 0.0 };
+            e.shape = shape;
+            e.cost = place.as_ref().map_or(0.0, |p| soft_cap(p.cost(&w, self.location_warp), self.location_cap)) + e.prior + habitual;
+        }
+        // The shape's variance: how badly even the best word fits says how noisy this trace is
+        // (a clean one trusts its shape over the word list, a sloppy one less).
+        let best = list[..used].iter().flatten().map(|e| e.shape).fold(f32::INFINITY, f32::min);
+        let variance = if self.noise_share > 0.0 && best.is_finite() {
+            (self.noise_share * best).clamp(self.variance_range[0], self.variance_range[1])
+        } else { self.shape_variance };
+        let per_shape = recip(variance);
+        for e in list[..used].iter_mut().flatten() {
+            e.cost += e.shape * per_shape;
         }
         for i in 1..used {
             let mut j = i;
@@ -1098,6 +1431,68 @@ impl<'a> Decoder<'a> {
             *o = Some(Candidate { word: e.word, score: e.cost });
         }
         n
+    }
+
+    /// The trace smoothed, resampled, turned by the prior's turn and normalized, and the fit's
+    /// limits (narrowed to the prior's); None for a tap or a trace with no extent.
+    fn prepare(&self, trace: &[[f32; 2]]) -> Option<Prepared> {
+        if trace.is_empty() { return None }
+        let dense = Dense::new(trace, self.smoothing, self.smoothing_passes);
+        let length = dense.length();
+        if length < self.tap_length { return None }
+        let mut at = [[0.0; 2]; POINTS];
+        let mut times = [0.0; POINTS];
+        resample_by(dense.n, |i| dense.at[i], length, &mut at, &mut times);
+        let mut max_turn = self.max_rotation.clamp(0.0, 45.0).to_radians();
+        let mut squash = sqrt(self.y_squash[0] * self.y_squash[1]);
+        let mut ratio = [self.y_squash[0] / squash, self.y_squash[1] / squash];
+        let mut turned = at;
+        let mut turn = 0.0;
+        if let Some(h) = self.prior {
+            if h.turn[1].is_finite() {
+                turn = h.turn[0].clamp(-0.8, 0.8);
+                max_turn = max_turn.min((2.5 * h.turn[1]).max(0.05));
+                let [s, c] = sin_cos(-turn);
+                for q in turned.iter_mut() {
+                    *q = [c * q[0] - s * q[1], s * q[0] + c * q[1]];
+                }
+            }
+            if h.aspect[1].is_finite() {
+                squash = exp(h.aspect[0].clamp(-1.0, 1.0));
+                let r = exp((2.5 * h.aspect[1]).clamp(0.05, 0.7));
+                ratio = [recip(r), r];
+            }
+        }
+        let t = Trace::normalized(turned, self.tangent_weight, &times, self.drift)?;
+        Some(Prepared { at, times, t, length, squash, ratio, limit: sin_cos(max_turn), turn })
+    }
+
+    /// How `word` fits `trace` as this decoder sees it: what [`Habits::learn`] takes from a word
+    /// the person kept. None if the word can't be swiped or the trace is a tap.
+    pub fn measure(&self, trace: &[[f32; 2]], word: &str) -> Option<Fitted> {
+        let p = self.prepare(trace)?;
+        let mut k = Keys::new();
+        if !k.lay_out(word.as_bytes(), p.squash) { return None }
+        k.measure();
+        let sigma = self.rounding * (POINTS - 1) as f32;
+        let mut w = [[0.0; 2]; POINTS];
+        k.path((2.0 * sigma * sigma + 0.5) as usize, &mut w);
+        let f = fit(p.t.inv_energy, &sums(&p.t, &w), p.limit, p.ratio);
+        if f.sx <= 0.0 || f.sy <= 0.0 { return None }
+        // A path along one row shows no aspect; one shorter than two keys shows little turn.
+        let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
+        for q in &k.at[..k.n] {
+            for a in 0..2 {
+                lo[a] = lo[a].min(q[a]);
+                hi[a] = hi[a].max(q[a]);
+            }
+        }
+        let tall = hi[1] - lo[1] >= 0.9 * p.squash && hi[0] - lo[0] >= 0.9;
+        Some(Fitted {
+            scale: ln_any(p.length) - ln_any(k.total),
+            aspect: tall.then(|| ln_any(p.squash) + ln_any(f.sy * recip(f.sx))),
+            turn: (k.total >= 2.0).then(|| p.turn + f.sin),
+        })
     }
 
     fn taps(&self, out: &mut [Option<Candidate<'a>>]) -> usize {
@@ -1126,8 +1521,10 @@ mod tests {
             *q = [10.0 * sin_cos(a - 3.0)[1] + a, 6.0 * sin_cos(0.3 * a - 1.0)[0]];
         }
         let length = polyline_length(trace.len(), |i| trace[i]);
-        let t = Trace::new(&trace, 0, length, 1.0).unwrap();
-        let quick = Quick::new(t.p, 1.0);
+        let t = Trace::new(&trace, length, 1.0).unwrap();
+        let times = core::array::from_fn(|i| (i * i) as f32 * 0.1);
+        let t = Trace::from_points(t.p, 1.0, &times, 0.5);
+        let quick = Quick::new(t.p, 1.0, &times, 0.5);
         let mut k = Keys::new();
         for word in ["the", "information", "we", "people", "qp", "zxcvbnm", "hello", "rebase"] {
             assert!(k.lay_out(word.as_bytes(), 0.7));
@@ -1143,6 +1540,7 @@ mod tests {
                 }
             }
             assert!(close(q.wxx, e.wxx) && close(q.wyy, e.wyy), "{word}: energies {} {} vs {} {}", q.wxx, q.wyy, e.wxx, e.wyy);
+            assert!(close(q.rw[0], e.rw[0]) && close(q.rw[1], e.rw[1]), "{word}: drift sums {:?} vs {:?}", q.rw, e.rw);
         }
     }
 
@@ -1152,7 +1550,14 @@ mod tests {
             assert!((sqrt(x) - x.sqrt()).abs() <= 6e-6 * x.sqrt(), "sqrt {x}");
             assert!((recip(x) - 1.0 / x).abs() <= 1e-6 / x, "recip {x}");
             if x >= 1.0 { assert!((ln(x) - x.ln()).abs() <= 3e-4, "ln {x}") }
+            assert!((ln_any(x) - x.ln()).abs() <= 3e-4, "ln_any {x}");
         }
+        for x in [-12.0f32, -3.0, -0.5, 0.0, 0.7, 2.0] {
+            assert!((exp(x) - x.exp()).abs() <= 2e-3 * x.exp() + 1e-6, "exp {x}");
+        }
+        // The soft cap: x well under the cap, the cap well over it, never more than either.
+        assert!((soft_cap(0.5, 4.0) - 0.5).abs() < 0.03 && (soft_cap(20.0, 4.0) - 4.0).abs() < 1e-3);
+        assert!(soft_cap(4.0, 4.0) < 4.0 && soft_cap(3.0, f32::INFINITY) == 3.0);
         for a in [-0.8f32, -0.26, 0.0, 0.1, 0.5] {
             let [s, c] = sin_cos(a);
             assert!((s - a.sin()).abs() < 1e-6 && (c - a.cos()).abs() < 1e-6, "sin_cos {a}");
