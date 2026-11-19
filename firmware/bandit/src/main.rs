@@ -101,11 +101,11 @@ fn fingerprint(identity: &EnrollmentIdentity) -> String {
 /// it): off the path to connecting the band (its key exchanges and signatures take a while), and
 /// its stack is taken only while it runs. It used 10.7 KB (0.15.1).
 fn spawn_self_test() {
-    let spawned = memory::spawn_with(c"self-test", 12 * 1024, Some(1), || {
+    let spawned = memory::spawn_task(c"self-test", 12 * 1024, 1, || {
         if let Err(error) = self_test() { error!("SELF-TEST FAIL: {error}"); }
         info!("self-test: {} B of its stack unused", memory::own_stack_unused());
     });
-    if let Err(error) = spawned { warn!("Couldn't start the self-test: {error}"); }
+    if !spawned { warn!("Couldn't start the self-test"); }
 }
 
 /// band-core against its own simulated band (scheme 3, like this band's firmware), on this chip.
@@ -141,9 +141,12 @@ fn self_test() -> anyhow::Result<()> {
 /// motion (it doesn't while charging): a simulated band's gyro and orientation packets through
 /// `BandSession::feed_into`, alone and with a `Controller`, timing only the dongle's side.
 pub fn spawn_bench(remote: Remote) {
-    let spawned = memory::spawn_with(c"bench", 12 * 1024, Some(1), move || match bench(&remote) {
-        Ok(report) => info!("BENCH: {report}"),
-        Err(error) => warn!("BENCH failed: {error}"),
+    let spawned = memory::spawn_with(c"bench", 14 * 1024, Some(1), move || {
+        match bench(&remote) {
+            Ok(report) => info!("BENCH: {report}"),
+            Err(error) => warn!("BENCH failed: {error}"),
+        }
+        info!("BENCH: swipes: {}", swipe_bench());
     });
     if let Err(error) = spawned { warn!("Couldn't start the bench: {error}"); }
 }
@@ -185,6 +188,44 @@ fn bench(remote: &Remote) -> anyhow::Result<String> {
     let half = packets / 2;
     Ok(format!("{packets} packets, {events} events: {} us a packet through the controller, {} us band-core alone",
                (through / half).as_micros(), (alone / half).as_micros()))
+}
+
+/// Swipe decoding's time on this chip: each word's keys joined by a slightly wobbly stroke (100 Hz,
+/// 12 samples a key), decoded the way a swipe is, on the decoder's own thread: blind (shape only),
+/// then the last two glanced (the keyboard on screen).
+fn swipe_bench() -> String {
+    const WORDS: [&str; 8] = ["the", "hello", "because", "keyboard", "something", "people", "keyboard", "something"];
+    let mut parts = Vec::new();
+    let (mut total, mut first, mut least_stack) = (Duration::ZERO, 0, usize::MAX);
+    for (index, word) in WORDS.into_iter().enumerate() {
+        let glanced = index >= 6;
+        let mut keys = [[0f32; 2]; 24];
+        let n = swipe::ideal_path(word, &mut keys);
+        let mut trace = Vec::new();
+        for pair in keys[..n].windows(2) {
+            for i in 0..12 {
+                let t = i as f32 / 12.0;
+                let wobble = 0.08 * (trace.len() as f32 * 0.7).sin();
+                trace.push([pair[0][0] + (pair[1][0] - pair[0][0]) * t + wobble, pair[0][1] + (pair[1][1] - pair[0][1]) * t - wobble]);
+            }
+        }
+        trace.push(keys[n - 1]);
+        let started = Instant::now();
+        let decoded = memory::run_on(c"decode", controller::SWIPE_STACK, 1, || {
+            let mut guesses = [None; 5];
+            let decoder = if glanced { swipe::Decoder::glanced(controller::LEXICON) } else { swipe::Decoder::new(controller::LEXICON) };
+            decoder.decode(&trace, &mut guesses);
+            (guesses[0].map(|guess: swipe::Candidate<'static>| guess.word), memory::own_stack_unused())
+        });
+        let took = started.elapsed();
+        total += took;
+        let Some((guess, unused)) = decoded else { parts.push(format!("{word}: couldn't run")); continue };
+        least_stack = least_stack.min(unused as usize);
+        if guess == Some(word) { first += 1; }
+        parts.push(format!("{word}{} {} ms{}", if glanced { " glanced" } else { "" }, took.as_millis(),
+                           if guess == Some(word) { String::new() } else { format!(" (got {guess:?})") }));
+    }
+    format!("{} of {} first, {} ms in all ({}); the decoder's thread had {least_stack} B of its stack unused", first, WORDS.len(), total.as_millis(), parts.join(", "))
 }
 
 fn load_owner(nvs: &EspNvs<NvsDefault>) -> Option<EnrollmentIdentity> {

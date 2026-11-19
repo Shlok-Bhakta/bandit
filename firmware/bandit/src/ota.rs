@@ -4,7 +4,7 @@
 //! probation: it confirms itself after `PROBATION` of healthy running, and if it crashes or
 //! reboots before then, the bootloader goes back to the previous slot.
 
-use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
+use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -25,6 +25,7 @@ const UPDATE_KEY: [u8; 65] = [
 const MAGIC: &[u8; 8] = b"NPDFW\x01\x00\x00";
 const HEADER_LEN: usize = 256;
 const ACK_EVERY: u32 = 4096;
+/// Room for `make ota-probe-test`'s rehearsal (`04`) from the new image before it confirms.
 const PROBATION: Duration = Duration::from_secs(120);
 const IDLE_ABORT: Duration = Duration::from_secs(30);
 
@@ -57,14 +58,25 @@ fn set_progress(state: &'static str, got: u32, of: u32, error: &str) {
     *PROGRESS.lock().unwrap() = Progress { state, got, of, error: error.to_string() };
 }
 
+/// The flash writer's queue while it runs: it starts with an update and ends `IDLE_EXIT` after
+/// the last write of one that's over, so its stack (8 KB) and queue aren't kept between updates.
+/// Writers send under this lock, and the writer ends under it, so nothing sent is lost.
+type Running = Arc<std::sync::Mutex<Option<SyncSender<Message>>>>;
+
 #[derive(Clone)]
 pub struct Updater {
-    sender: SyncSender<Message>,
+    running: Running,
     queued: Arc<std::sync::atomic::AtomicUsize>,
+    characteristic: Arc<Mutex<BLECharacteristic>>,
 }
 
 /// At most this much update data waits in memory for the flash writer.
 const QUEUE_BYTES: usize = 24 * 1024;
+/// Room for the app's 8 KB flow-control window of ~240-byte chunks; `QUEUE_BYTES` caps the memory
+/// whatever the chunk size.
+const QUEUE_LEN: usize = 96;
+/// The flash writer ends this long after the last write, with no update going on.
+const IDLE_EXIT: Duration = Duration::from_secs(30);
 
 /// The connection handle the serial console's updates use: replies are logged, not notified.
 pub const SERIAL: u16 = u16::MAX;
@@ -72,13 +84,38 @@ pub const SERIAL: u16 = u16::MAX;
 impl Updater {
     /// `characteristic` is the Update characteristic, for replies.
     pub fn start(characteristic: Arc<Mutex<BLECharacteristic>>) -> Self {
-        // Room for the app's 8 KB flow-control window of ~240-byte chunks; `QUEUE_BYTES` caps the
-        // memory whatever the chunk size.
-        let (sender, receiver) = sync_channel(96);
-        let queued = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        crate::memory::spawn(c"ota", 8192, { let queued = queued.clone(); move || worker(receiver, characteristic, queued) })
-            .expect("ota thread");
-        Self { sender, queued }
+        Self { running: Arc::default(), queued: Arc::new(std::sync::atomic::AtomicUsize::new(0)), characteristic }
+    }
+
+    /// Hands `message` to the flash writer, starting it for an update's beginning (anything else
+    /// with none running belongs to an update that's over). False if it was dropped.
+    fn send(&self, mut message: Message, wait: bool) -> bool {
+        loop {
+            let mut running = self.running.lock().unwrap();
+            if let Some(sender) = running.as_ref() {
+                match sender.try_send(message) {
+                    Ok(()) => return true,
+                    Err(TrySendError::Full(again)) if wait => {
+                        message = again;
+                        drop(running);
+                        std::thread::sleep(Duration::from_millis(5));
+                        continue;
+                    }
+                    Err(TrySendError::Full(_)) => return false,
+                    Err(TrySendError::Disconnected(again)) => { message = again; *running = None; }
+                }
+            }
+            if !matches!(message, Message::Begin { .. }) { return false; }
+            let (sender, receiver) = sync_channel(QUEUE_LEN);
+            let (slot, characteristic, queued) = (self.running.clone(), self.characteristic.clone(), self.queued.clone());
+            if let Err(error) = crate::memory::spawn(c"ota", 8192, move || worker(receiver, characteristic, queued, slot)) {
+                warn!("UPDATE: couldn't start the flash writer: {error}");
+                return false;
+            }
+            let sent = sender.try_send(message).is_ok();
+            *running = Some(sender);
+            return sent;
+        }
     }
 
     /// A write to the Update characteristic (runs on the Bluetooth host task: never blocks).
@@ -103,8 +140,7 @@ impl Updater {
             return;
         }
         self.queued.fetch_add(size, SeqCst);
-        let sent = if wait { self.sender.send(message).is_ok() } else { self.sender.try_send(message).is_ok() };
-        if !sent { self.queued.fetch_sub(size, SeqCst); }
+        if !self.send(message, wait) { self.queued.fetch_sub(size, SeqCst); }
     }
 }
 
@@ -130,7 +166,7 @@ impl Transfer {
     }
 }
 
-fn worker(receiver: Receiver<Message>, characteristic: Arc<Mutex<BLECharacteristic>>, queued: Arc<std::sync::atomic::AtomicUsize>) {
+fn worker(receiver: Receiver<Message>, characteristic: Arc<Mutex<BLECharacteristic>>, queued: Arc<std::sync::atomic::AtomicUsize>, running: Running) {
     let reply = |handle: u16, bytes: &[u8]| {
         if handle == SERIAL {
             match bytes {
@@ -150,6 +186,7 @@ fn worker(receiver: Receiver<Message>, characteristic: Arc<Mutex<BLECharacterist
         }
     };
     let mut transfer: Option<Transfer> = None;
+    let mut last_message = Instant::now();
     loop {
         let message = match receiver.recv_timeout(Duration::from_secs(1)) {
             Ok(message) => message,
@@ -157,10 +194,17 @@ fn worker(receiver: Receiver<Message>, characteristic: Arc<Mutex<BLECharacterist
                 if transfer.as_ref().is_some_and(|t| t.last_data.elapsed() > IDLE_ABORT) {
                     fail(&mut transfer, "no data for 30 s; update abandoned".into());
                 }
-                continue;
+                if transfer.is_some() || last_message.elapsed() < IDLE_EXIT { continue; }
+                // Under the writers' lock: one that came in meanwhile is handled, not lost.
+                let mut slot = running.lock().unwrap();
+                match receiver.try_recv() {
+                    Ok(message) => message,
+                    Err(_) => { *slot = None; return; }
+                }
             }
             Err(RecvTimeoutError::Disconnected) => return,
         };
+        last_message = Instant::now();
         match message {
             Message::Abort => {
                 if let Some(mut current) = transfer.take() {
