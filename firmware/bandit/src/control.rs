@@ -181,23 +181,16 @@ pub fn band() -> Band { BAND.lock().unwrap().clone() }
 /// The backlog the app can ask for (`logs`), in bytes: 200 long lines took ~60 KB of a heap that
 /// has ~115 KB free, and the band's receive buffer then couldn't grow (0.12.3 crashed so).
 const RING_BYTES: usize = 12 * 1024;
-/// Of those, this many are in RTC slow memory (8 KB nothing else uses: no ULP, no deep sleep), so
-/// only the rest come out of the heap.
-const RING_RTC: usize = 8 * 1024 - 256;
-
-#[link_section = ".rtc_noinit.bandit_ring"]
-static mut RING_RTC_BYTES: std::mem::MaybeUninit<[u8; RING_RTC]> = std::mem::MaybeUninit::uninit();
 /// The most log text notified per 250 ms.
 const PENDING_BYTES: usize = 4096;
 /// 180 bytes fits every iPhone's MTU (185+).
 const PIECE_BYTES: usize = 180;
 
-/// The last `RING_BYTES` of log lines, each ending in `\n`, in one buffer set up at boot (RTC
-/// memory, then the heap): a `String` per line, all over the heap, left it in pieces. Subscribers
-/// are sent pieces of it straight from here (positions count every byte ever logged).
+/// The last `RING_BYTES` of log lines, each ending in `\n`, in one buffer allocated at boot:
+/// a `String` per line, all over the heap, left it in pieces. Subscribers are sent pieces of it
+/// straight from here (positions count every byte ever logged).
 struct Ring {
-    rtc: Option<&'static mut [u8; RING_RTC]>,
-    heap: Vec<u8>,
+    buffer: Vec<u8>,
     /// Where the oldest byte is, and how many there are.
     head: usize,
     len: usize,
@@ -212,25 +205,14 @@ struct Ring {
 }
 
 impl Ring {
-    /// The byte at `at` (wrapping): the first `RING_RTC` in RTC memory, the rest on the heap.
-    fn byte(&self, at: usize) -> u8 {
-        let at = at % RING_BYTES;
-        match &self.rtc { Some(rtc) if at < RING_RTC => rtc[at], _ => self.heap[at - RING_RTC] }
-    }
-
-    fn set(&mut self, at: usize, byte: u8) {
-        let at = at % RING_BYTES;
-        match &mut self.rtc { Some(rtc) if at < RING_RTC => rtc[at] = byte, _ => self.heap[at - RING_RTC] = byte }
-    }
-
     fn push(&mut self, line: &str) {
         let size = line.len() + 1;
-        if self.rtc.is_none() || self.heap.len() < RING_BYTES - RING_RTC || size > RING_BYTES { return; }
+        if self.buffer.len() < RING_BYTES || size > RING_BYTES { return; }
         while self.len + size > RING_BYTES {
             // The oldest line goes, newline and all.
             let mut gone = 0;
             while gone < self.len {
-                let byte = self.byte(self.head + gone);
+                let byte = self.buffer[(self.head + gone) % RING_BYTES];
                 gone += 1;
                 if byte == b'\n' { break; }
             }
@@ -239,7 +221,7 @@ impl Ring {
             self.dropped += gone as u64;
         }
         for &byte in line.as_bytes().iter().chain(b"\n") {
-            self.set(self.head + self.len, byte);
+            self.buffer[(self.head + self.len) % RING_BYTES] = byte;
             self.len += 1;
         }
     }
@@ -252,7 +234,7 @@ impl Ring {
         let from = from.max(self.dropped);
         let available = to.min(self.end()).saturating_sub(from) as usize;
         let start = (from - self.dropped) as usize;
-        let byte = |i: usize| self.byte(self.head + start + i);
+        let byte = |i: usize| self.buffer[(self.head + start + i) % RING_BYTES];
         let mut n = available.min(out.len());
         while n < available && n > 0 && byte(n) & 0xC0 == 0x80 { n -= 1; }
         for (i, slot) in out[..n].iter_mut().enumerate() { *slot = byte(i); }
@@ -299,7 +281,7 @@ impl Ring {
 }
 
 static RING: std::sync::Mutex<Ring> = std::sync::Mutex::new(Ring {
-    rtc: None, heap: Vec::new(), head: 0, len: 0, dropped: 0, live: 0, backlog: None, marker: None,
+    buffer: Vec::new(), head: 0, len: 0, dropped: 0, live: 0, backlog: None, marker: None,
 });
 
 struct Tee;
@@ -329,16 +311,8 @@ impl log::Log for Tee {
 static TEE: Tee = Tee;
 
 pub fn init_logging() {
-    // First thing at boot; the heap's part outside the main region (it keeps one block that much bigger).
-    let mut ring = RING.lock().unwrap();
-    // SAFETY: the only reference to it ever made, here, once (written whole before it's read).
-    ring.rtc = Some(unsafe {
-        let bytes = &mut *std::ptr::addr_of_mut!(RING_RTC_BYTES);
-        bytes.as_mut_ptr().write_bytes(0, 1);
-        bytes.assume_init_mut()
-    });
-    ring.heap = crate::memory::in_spare_regions(0, || vec![0; RING_BYTES - RING_RTC]);
-    drop(ring);
+    // First thing at boot, outside the main heap region (it keeps one block that much bigger).
+    RING.lock().unwrap().buffer = crate::memory::in_spare_regions(0, || vec![0; RING_BYTES]);
     let _ = log::set_logger(&TEE);
     log::set_max_level(log::LevelFilter::Info);
 }
@@ -383,13 +357,9 @@ impl Control {
             let handle = args.desc().conn_handle();
             // A profile upload's steps must run in the order they were written: one worker.
             if let Some(rest) = text.strip_prefix("profiles ") { return profiles::enqueue(rest.trim()); }
-            // Commands can block briefly (NVS, a key press): run them off the Bluetooth host task,
-            // each on a task of its own (a std thread each kept ~170 B for good: the app's `hello`
-            // after every status nudge was the heap's slow leak).
+            // Commands can block briefly (NVS, a key press): run them off the Bluetooth host task.
             let remote = commander.clone();
-            if !crate::memory::spawn_task(c"command", 6144, 5, move || run(&remote, &text, Some(handle))) {
-                warn!("CONTROL: no room for a command's task");
-            }
+            let _ = crate::memory::spawn(c"command", 6144, move || run(&remote, &text, Some(handle)));
         });
         let updater = Updater::start(update.clone());
         let _ = UPDATER.set(updater.clone());
@@ -400,9 +370,8 @@ impl Control {
     /// Notifies new log text, keeps the dongle discoverable, and calls `at_30s` once, half a
     /// minute after it starts. Runs forever on its own thread.
     pub fn spawn(self, at_30s: fn()) {
-        // It used 2.8 KB of 6 (0.15.1, the app connected), and since then up to 4.5 KB of 4.5
-        // (kiwi's logs, 0.19-0.23: 100 B left once, a few seconds after boot).
-        crate::memory::spawn(c"control", 6144, move || {
+        // It used 2.8 KB of 6 (0.15.1, the app connected).
+        crate::memory::spawn(c"control", 4608, move || {
                 let mut ticks = 0u32;
                 let (mut last, mut nudged) = (String::new(), 0u32);
                 let mut piece = [0u8; PIECE_BYTES];

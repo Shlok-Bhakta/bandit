@@ -1,6 +1,4 @@
-# The band's session runs on the main task: its handshake took it to 18.5 KB (0.23.1's probe).
-# Swipe decoding (~10.6 KB more) runs on a thread of its own, made for each word.
-CONFIG_ESP_MAIN_TASK_STACK_SIZE=20480
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=28672
 CONFIG_PTHREAD_TASK_STACK_SIZE_DEFAULT=8192
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 CONFIG_LOG_DEFAULT_LEVEL_INFO=y
@@ -9,9 +7,6 @@ CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
 # everything is: QIO at 80 MHz (`make flash` passes 80 MHz; espflash's default was 40) made the
 # band's packets 5x faster than DIO at 40 (0.15.2's `bench`). The bootloader switches to QIO.
 CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
-# The data cache stays 32 KB. IDF's 16 KB option makes the rest heap through the cache (at
-# 0x3C000000): 0.23.4 had it and crashed in every serial update, 2-45 s in (free() of a pointer
-# outside the heap); 0.23.8 without it, with 0.23.4's other two cuts, updates.
 # Full speed (the dongle is on USB power): the band session's key exchange is CPU-bound.
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
 
@@ -59,18 +54,11 @@ CONFIG_FREERTOS_USE_TRACE_FACILITY=y
 # FreeRTOS, heap and ringbuf code stays in IRAM (0.15.2 moved it to flash for ~28 KB of heap):
 # context switches and malloc on every packet shouldn't wait on flash cache misses.
 CONFIG_SPI_FLASH_ROM_IMPL=y
-# Flash chip drivers live in IRAM (flash writes run with the cache off). The Cardputer's chip is
-# "generic"; GD's and Winbond's stay for other boards, the rest of the vendors' go (~2.5 KB).
-CONFIG_SPI_FLASH_SUPPORT_ISSI_CHIP=n
-CONFIG_SPI_FLASH_SUPPORT_MXIC_CHIP=n
-CONFIG_SPI_FLASH_SUPPORT_BOYA_CHIP=n
-CONFIG_SPI_FLASH_SUPPORT_TH_CHIP=n
-CONFIG_SPI_FLASH_SUPPORT_MXIC_OPI_CHIP=n
 CONFIG_ESP_EVENT_POST_FROM_IRAM_ISR=n
 
 # Stacks, from the log's `memory: stack unused` (0.15.1): esp_timer used 0.6 KB of 3.5, Tmr Svc
-# 0.7 of 2, main 17.4 of 23.4; esp_timer at most 0.6 KB of 2.5 since (kiwi's logs, 0.17-0.23).
-CONFIG_ESP_TIMER_TASK_STACK_SIZE=2048
+# 0.7 of 2, main 17.4 of 23.4.
+CONFIG_ESP_TIMER_TASK_STACK_SIZE=2560
 CONFIG_FREERTOS_TIMER_TASK_STACK_DEPTH=1536
 # Prepared (long) writes: never used (iOS and macOS write within their MTU); 64 by default.
 CONFIG_BT_NIMBLE_ATT_MAX_PREP_ENTRIES=16
@@ -83,7 +71,3 @@ CONFIG_ESP_COEX_SW_COEXIST_ENABLE=n
 # The Cardputer's screen (cardputer.rs) is drawn a few times a second at most: its SPI interrupt
 # can wait out a flash write, and stays out of IRAM (whose growth comes out of the heap).
 CONFIG_SPI_MASTER_ISR_IN_IRAM=n
-
-# A watchpoint at the end of the running task's stack: an overflow stops there, with its task's
-# name, instead of corrupting whatever is next to it.
-CONFIG_FREERTOS_WATCHPOINT_END_OF_STACK=y

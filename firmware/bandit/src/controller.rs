@@ -101,11 +101,6 @@ const CHAIN_DEAD: [bandit_profiles::Pulse; 2] = [
 /// are kept, how long an index tap swaps in the next one (s), and how long wrist motion stays on
 /// after a word, so the next starts at once (turning it on takes the band ~0.8 s).
 const SWIPE_SAMPLES: usize = 600;
-/// The decoder runs on a thread of its own with this much stack, made for each word (`bench`
-/// measured 10.6 KB used): the band's task needn't keep ~10 KB for it between words.
-pub const SWIPE_STACK: usize = 13 * 1024;
-/// The decoder's word list (76 KB), once: swipe's is a const, and each crate using it kept a copy.
-pub static LEXICON: &str = swipe::LEXICON;
 const SWIPE_MIN_SAMPLES: usize = 8;
 const SWIPE_GUESSES: usize = 5;
 const SWIPE_PICK: f64 = 3.0;
@@ -783,7 +778,7 @@ impl<'a> Controller<'a> {
     /// Handwriting on or off as the mode asks, what it wrote typed, queued haptics. Returns bytes
     /// for the band.
     pub fn poll(&mut self, session: &mut BandSession, now: f64) -> Vec<u8> {
-        // Here, not as the band's message comes in: the decoder's thread waits for it.
+        // Here, not as the band's message comes in: the decoder wants ~6 KB of stack.
         if let Some(trace) = self.swiped_trace.take() { self.decode_swipe(trace, now); }
         let field = control::MOTION_FIELD.load(std::sync::atomic::Ordering::Relaxed);
         if field != self.motion_field && session.streams_enabled() {
@@ -1091,21 +1086,14 @@ impl Controller<'_> {
             info!("SWIPE trace {i}: {}", chunk.iter().map(|[x, y]| format!("{x:.2},{y:.2}")).collect::<Vec<_>>().join(" "));
         }
         let started = std::time::Instant::now();
-        let mut decoder = if glanced { swipe::Decoder::glanced(LEXICON) } else { swipe::Decoder::new(LEXICON) };
+        let mut guesses = [None; SWIPE_GUESSES];
+        let mut decoder = if glanced { swipe::Decoder::glanced(swipe::LEXICON) } else { swipe::Decoder::new(swipe::LEXICON) };
         decoder.prior = self.habits.prior();
-        let decoded = crate::memory::run_on(c"decode", SWIPE_STACK, 1, || {
-            let mut guesses = [None; SWIPE_GUESSES];
-            decoder.decode(&trace, &mut guesses);
-            (guesses, crate::memory::own_stack_unused())
-        });
-        let Some((guesses, unused)) = decoded else {
-            warn!("SWIPE: couldn't start the decoder ({} B of stack): nothing typed", SWIPE_STACK);
-            return self.buzz_long(now);
-        };
+        decoder.decode(&trace, &mut guesses);
         let words: Vec<&'static str> = guesses.iter().flatten().map(|guess| guess.word).collect();
         let scores: Vec<f32> = guesses.iter().flatten().map(|guess| guess.score).collect();
         let sure = scores.len() < 2 || scores[1] - scores[0] >= SWIPE_SURE;
-        info!("SWIPE: {} in {} ms ({} samples; {}, habits from {:.0} words; {unused} B of the decoder's stack unused)", guesses.iter().flatten().map(|g| format!("{} {:.1}", g.word, g.score)).collect::<Vec<_>>().join(", "),
+        info!("SWIPE: {} in {} ms ({} samples; {}, habits from {:.0} words)", guesses.iter().flatten().map(|g| format!("{} {:.1}", g.word, g.score)).collect::<Vec<_>>().join(", "),
               started.elapsed().as_millis(), trace.len(), if sure { "sure" } else { "unsure" }, self.habits.words());
         let Some(first) = words.first().copied() else { return self.buzz_long(now) };
         // One firm tick, sure; two light ones, not (the set's gesture buzz off: neither).
@@ -1129,9 +1117,9 @@ impl Controller<'_> {
 
     /// The person kept `word` for `trace`: their keyboard's size, squash and turn learnt from it.
     fn learn(&mut self, trace: &[[f32; 2]], word: &str) {
-        let mut decoder = swipe::Decoder::new(LEXICON);
+        let mut decoder = swipe::Decoder::new(swipe::LEXICON);
         decoder.prior = self.habits.prior();
-        let Some(fitted) = crate::memory::run_on(c"decode", SWIPE_STACK, 1, || decoder.measure(trace, word)).flatten() else { return };
+        let Some(fitted) = decoder.measure(trace, word) else { return };
         self.habits.learn(&fitted);
         if let Some(prior) = self.habits.prior() {
             info!("SWIPE: kept {word}: keys {:.2} trace units (+-{:.0}%), squash {:.2}, turn {:.0} degrees, from {:.0} words",

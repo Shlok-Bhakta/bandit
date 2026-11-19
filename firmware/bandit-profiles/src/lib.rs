@@ -7,7 +7,6 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::Arc;
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -522,25 +521,6 @@ impl Binding {
     }
 }
 
-/// Gestures' bindings, sorted by gesture, in one allocation their size: a BTreeMap's nodes have
-/// room for 11 each, mostly empty, and a 3.5 KB file's took 12 KB of the dongle's heap.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Bindings(Box<[(Gesture, Binding)]>);
-
-impl Bindings {
-    pub fn get(&self, gesture: &Gesture) -> Option<&Binding> {
-        self.0.binary_search_by(|(g, _)| g.cmp(gesture)).ok().map(|i| &self.0[i].1)
-    }
-    pub fn keys(&self) -> impl Iterator<Item = &Gesture> + '_ { self.0.iter().map(|(g, _)| g) }
-    pub fn iter(&self) -> impl Iterator<Item = (&Gesture, &Binding)> + '_ { self.0.iter().map(|(g, b)| (g, b)) }
-    pub fn len(&self) -> usize { self.0.len() }
-    pub fn is_empty(&self) -> bool { self.0.is_empty() }
-}
-
-impl From<BTreeMap<Gesture, Binding>> for Bindings {
-    fn from(map: BTreeMap<Gesture, Binding>) -> Self { Bindings(map.into_iter().collect()) }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct Profile {
     pub id: String,
@@ -553,12 +533,12 @@ pub struct Profile {
     pub typing: bool,
     /// A pinch held and moved is the mouse pointer (computers, and iPhones with AssistiveTouch); the dial is off.
     pub pointer: bool,
-    pub gestures: Bindings,
+    pub gestures: BTreeMap<Gesture, Binding>,
     /// Computer apps (Mac bundle ids) that switch a computer to this profile while in front.
     pub apps: Vec<String>,
-    /// The set's `everywhere` bindings (shared by every profile): they win over this profile's
-    /// own, for the kinds of host they cover.
-    pub everywhere: Arc<Bindings>,
+    /// The set's `everywhere` bindings: they win over this profile's own, for the kinds of host
+    /// they cover.
+    pub everywhere: BTreeMap<Gesture, Binding>,
     /// The app's colour for it (0xRRGGBB), when it set one: anything else there is ignored.
     pub color: Option<u32>,
 }
@@ -635,8 +615,8 @@ pub struct ProfileSet {
     pub buzzes: BTreeMap<String, Pattern>,
     /// What the band buzzes by itself, resolved (None: silent).
     pub feedback: BTreeMap<Feedback, Option<Pattern>>,
-    /// Bindings for every profile (each profile shares them: `Profile::everywhere`).
-    pub everywhere: Arc<Bindings>,
+    /// Bindings for every profile (each profile has a copy: `Profile::everywhere`).
+    pub everywhere: BTreeMap<Gesture, Binding>,
 }
 
 impl ProfileSet {
@@ -755,7 +735,7 @@ impl RawFile {
         }
         let ids: Vec<&str> = self.profiles.iter().map(|p| p.id.as_str()).collect();
         let names = Names { ids: &ids, buzzes: &buzzes };
-        let everywhere = Arc::new(parse_gestures(&self.everywhere, &names, "everywhere")?);
+        let everywhere = parse_gestures(&self.everywhere, &names, "everywhere")?;
         let mut profiles = Vec::new();
         for (i, raw) in self.profiles.iter().enumerate() {
             let at = format!("profiles[{i}]");
@@ -889,7 +869,7 @@ fn unknown_buzz(name: &str) -> String {
 const CHAIN_HOW: &str = "a chain is 2–5 thumb swipes, each u, d, l or r (up, down, left, right), like chain.uul";
 
 /// A `gestures` map (a profile's, or the set's `everywhere`) at `path`.
-fn parse_gestures(raw: &BTreeMap<String, Value>, names: &Names, path: &str) -> Result<Bindings, Error> {
+fn parse_gestures(raw: &BTreeMap<String, Value>, names: &Names, path: &str) -> Result<BTreeMap<Gesture, Binding>, Error> {
     let mut gestures = BTreeMap::new();
     for (name, value) in raw {
         let path = format!("{path}.{name}");
@@ -900,7 +880,7 @@ fn parse_gestures(raw: &BTreeMap<String, Value>, names: &Names, path: &str) -> R
             "unknown gesture (one of {}, or band.<event> / band.<finger>.<event>, or palmUp. / palmDown. / palmSide. before a tap, hold or swipe, or chain.<letters>)", Gesture::ALL.map(Gesture::name).join(", "))))?;
         gestures.insert(gesture, parse_binding(value, gesture, names, &path)?);
     }
-    Ok(gestures.into())
+    Ok(gestures)
 }
 
 fn parse_binding(value: &Value, gesture: Gesture, names: &Names, path: &str) -> Result<Binding, Error> {
@@ -934,7 +914,6 @@ fn parse_binding(value: &Value, gesture: Gesture, names: &Names, path: &str) -> 
                     binding.variants.push((hosts, action(value, &path)?));
                 }
             }
-            binding.variants.shrink_to_fit();
             Ok(binding)
         }
         _ => Err(Error::new(path, "an action string, or an object of them by host kind (\"phone\", \"computer\", \"tv\", …, \"default\", and \"buzz\")")),
