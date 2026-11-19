@@ -112,5 +112,31 @@ pub fn stack_left() -> usize {
     (std::ptr::addr_of!(here) as usize).saturating_sub(start)
 }
 
+// PROBE: heap tracing (CONFIG_HEAP_TRACING_STANDALONE): `memory trace start|stop|dump`.
+extern "C" {
+    fn heap_trace_init_standalone(buffer: *mut core::ffi::c_void, records: usize) -> i32;
+    fn heap_trace_start(mode: u32) -> i32;
+    fn heap_trace_stop() -> i32;
+    fn heap_trace_dump();
+}
+
+pub fn trace(what: &str) {
+    const RECORDS: usize = 250;
+    static BUFFER: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let buffer = *BUFFER.get_or_init(|| {
+        let buffer = vec![0u32; RECORDS * 20].leak().as_mut_ptr() as usize;
+        let rc = unsafe { heap_trace_init_standalone(buffer as *mut _, RECORDS) };
+        log::info!("PROBE: trace init rc {rc}");
+        buffer
+    });
+    let _ = buffer;
+    let rc = match what {
+        "start" => unsafe { heap_trace_start(1) },
+        "stop" => unsafe { heap_trace_stop() },
+        _ => { unsafe { heap_trace_dump() }; 0 }
+    };
+    log::info!("PROBE: trace {what} rc {rc}, free {}", free());
+}
+
 /// Each heap region's free bytes and largest block, on the console (`memory regions`).
 pub fn print_regions() { unsafe { sys::heap_caps_print_heap_info(sys::MALLOC_CAP_8BIT) } }

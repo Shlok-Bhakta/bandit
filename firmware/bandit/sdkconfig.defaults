@@ -73,3 +73,7 @@ CONFIG_ESP_COEX_SW_COEXIST_ENABLE=n
 # The Cardputer's screen (cardputer.rs) is drawn a few times a second at most: its SPI interrupt
 # can wait out a flash write, and stays out of IRAM (whose growth comes out of the heap).
 CONFIG_SPI_MASTER_ISR_IN_IRAM=n
+
+# PROBE: heap tracing for the leak hunt (remove).
+CONFIG_HEAP_TRACING_STANDALONE=y
+CONFIG_HEAP_TRACING_STACK_DEPTH=6

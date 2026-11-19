@@ -141,7 +141,7 @@ fn self_test() -> anyhow::Result<()> {
 /// motion (it doesn't while charging): a simulated band's gyro and orientation packets through
 /// `BandSession::feed_into`, alone and with a `Controller`, timing only the dongle's side.
 pub fn spawn_bench(remote: Remote) {
-    let spawned = memory::spawn_with(c"bench", 12 * 1024, Some(1), move || {
+    let spawned = memory::spawn_with(c"bench", 14 * 1024, Some(1), move || {
         match bench(&remote) {
             Ok(report) => info!("BENCH: {report}"),
             Err(error) => warn!("BENCH failed: {error}"),
