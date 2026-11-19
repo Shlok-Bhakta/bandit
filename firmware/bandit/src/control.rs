@@ -186,7 +186,7 @@ pub fn band() -> Band { BAND.lock().unwrap().clone() }
 const RING_BYTES: usize = 12 * 1024;
 /// Of those, this many are in RTC slow memory (8 KB nothing else uses: no ULP, no deep sleep), so
 /// only the rest come out of the heap.
-const RING_RTC: usize = 8 * 1024 - 256;
+const RING_RTC: usize = 0; // DIAG: 8 * 1024 - 256
 
 #[link_section = ".rtc_noinit.bandit_ring"]
 static mut RING_RTC_BYTES: std::mem::MaybeUninit<[u8; RING_RTC]> = std::mem::MaybeUninit::uninit();
