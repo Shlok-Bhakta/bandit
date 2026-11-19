@@ -37,3 +37,7 @@ menu-point.json	menu.p
 palm-dial.json	profiles[0].gestures.palmUp.dial.cw
 hold-on-palm-tap.json	profiles[0].gestures.palmUp.index.tap
 swipe-on-tap.json	profiles[0].gestures.index.tap
+chain-letter.json	profiles[0].gestures.chain.ux
+chain-one-swipe.json	everywhere.chain.u
+chain-too-long.json	profiles[0].gestures.chain.udlrud
+hold-on-chain.json	profiles[0].gestures.chain.uu

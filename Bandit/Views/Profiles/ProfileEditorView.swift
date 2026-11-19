@@ -62,7 +62,7 @@ struct ProfileEditorView: View {
                     ProblemText(error: error)
                 }
             }
-            ForEach(ProfileGesture.Group.allCases.filter { $0 != .band }, id: \.self) { group in
+            ForEach(ProfileGesture.Group.allCases.filter { $0 != .band && $0 != .chain }, id: \.self) { group in
                 Section(group.rawValue) {
                     ForEach(ProfileGesture.allCases.filter { $0.group == group }, id: \.self) { gesture in
                         NavigationLink {
@@ -88,6 +88,18 @@ struct ProfileEditorView: View {
                 NavigationLink { BandEventsView(target: .profile(uid)) } label: { Label("Bind a band event…", systemImage: "plus.circle") }
                 FirmwareFeatureNote()
             } header: { Text("Band events (experimental)") }
+            Section {
+                ForEach(ProfileGesture.bound(in: profile.wrappedValue.gestures.keys).filter { $0.chainLetters != nil }, id: \.self) { gesture in
+                    NavigationLink {
+                        BindingEditorView(target: .profile(uid), gesture: gesture)
+                    } label: {
+                        GestureRow(gesture: gesture, binding: profile.wrappedValue[gesture], everywhere: store.set.everywhere[gesture.rawValue],
+                                   broken: problem(index)?.path.hasPrefix("profiles[\(index)].gestures.\(gesture.rawValue)") == true,
+                                   edited: dongle.map { $0[gesture] != profile.wrappedValue[gesture] } ?? false)
+                    }
+                }
+                ChainAddRow { gesture in profile.wrappedValue[gesture] = profile.wrappedValue[gesture] ?? .action("none") }
+            } header: { Text(ProfileGesture.Group.chain.rawValue) } footer: { Text("Thumb swipes one after another, like vim keys: u d l r, 2–5 of them. A swipe that starts a chain here waits 0.8 s for the next.") }
             Section {
                 HStack {
                     Text("ID").foregroundStyle(.secondary)
@@ -278,6 +290,26 @@ struct ProfileEditorView: View {
 @MainActor
 func optional(_ binding: Binding<String?>) -> Binding<String> {
     Binding(get: { binding.wrappedValue ?? "" }, set: { binding.wrappedValue = $0.isEmpty ? nil : $0 })
+}
+
+/// A new swipe chain by its letters (`uul`): added doing nothing, to bind next.
+struct ChainAddRow: View {
+    let add: (ProfileGesture) -> Void
+    @State private var letters = ""
+
+    var body: some View {
+        let chain = ProfileGesture.chain(letters.lowercased())
+        HStack {
+            TextField("Letters, like uul", text: $letters)
+                .font(.body.monospaced())
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .onSubmit { if let chain { add(chain); letters = "" } }
+            if !letters.isEmpty { Text(chain?.title ?? "2–5 of u d l r").font(.caption).foregroundStyle(chain == nil ? Theme.danger : .secondary) }
+            Button { if let chain { add(chain); letters = "" } } label: { Image(systemName: "plus.circle") }
+                .disabled(chain == nil)
+        }
+    }
 }
 
 struct GestureRow: View {

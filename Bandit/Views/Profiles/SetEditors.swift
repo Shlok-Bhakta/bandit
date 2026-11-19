@@ -86,7 +86,7 @@ struct EverywhereView: View {
 
     var body: some View {
         let everywhere = store.set.everywhere
-        let bound = ProfileGesture.allCases.filter { everywhere[$0.rawValue] != nil }
+        let bound = ProfileGesture.bound(in: everywhere.keys)
         let unknown = everywhere.keys.filter { ProfileGesture(rawValue: $0) == nil }.sorted()
         List {
             if let error = store.validation, error.path.hasPrefix("everywhere.") {
@@ -128,6 +128,7 @@ struct EverywhereView: View {
                     }
                 }
                 NavigationLink { BandEventsView(target: .everywhere) } label: { Label("Bind a band event…", systemImage: "plus.circle") }
+                ChainAddRow { gesture in store.set.everywhere[gesture.rawValue] = everywhere[gesture.rawValue] ?? .action("none") }
                 if everywhere[ProfileGesture.flickDown.rawValue] == nil, everywhere[ProfileGesture.flickUp.rawValue] == nil {
                     Button {
                         store.set.everywhere[ProfileGesture.flickDown.rawValue] = .action("profile:back")

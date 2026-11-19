@@ -379,7 +379,7 @@ struct OnTheBandCard: View {
     static func gestures(in profile: GestureProfile?, of set: GestureProfileSet?, for type: DongleCommand.HostType) -> [(gesture: ProfileGesture, action: String)] {
         guard let profile else { return [] }
         let set = set ?? GestureProfileSet(profiles: [profile])
-        return ProfileGesture.allCases.compactMap { gesture in
+        return ProfileGesture.bound(in: Set(profile.gestures.keys).union(set.everywhere.keys)).compactMap { gesture in
             set.action(gesture, in: profile, for: type).map { (gesture, $0) }
         }
     }

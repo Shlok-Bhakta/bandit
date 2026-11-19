@@ -126,6 +126,47 @@ impl Facing {
     }
 }
 
+/// Thumb swipes one after another (`chain.uul`), like a vim key sequence: 2–5 of u d l r in a
+/// profile (`MIN_LEN`), 1–5 as a chain being swiped. Two bits a letter, the first lowest.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Chain { len: u8, code: u16 }
+
+impl Chain {
+    pub const MIN_LEN: usize = 2;
+    pub const MAX_LEN: usize = 5;
+    /// The letters, and the swipes they are.
+    pub const LETTERS: [(char, Gesture); 4] = [('u', Gesture::SwipeUp), ('d', Gesture::SwipeDown), ('l', Gesture::SwipeLeft), ('r', Gesture::SwipeRight)];
+
+    /// `uul`, as a chain a profile may bind (2–5 letters).
+    pub fn parse(letters: &str) -> Option<Chain> {
+        if !(Chain::MIN_LEN..=Chain::MAX_LEN).contains(&letters.len()) { return None; }
+        letters.chars().try_fold(Chain::default(), |chain, c| chain.push(Chain::LETTERS.iter().find(|(l, _)| *l == c)?.1))
+    }
+
+    pub fn len(self) -> usize { usize::from(self.len) }
+    pub fn is_empty(self) -> bool { self.len == 0 }
+
+    /// One more swipe on the end (None: not a swipe, or the chain is full).
+    pub fn push(self, swipe: Gesture) -> Option<Chain> {
+        let letter = Chain::LETTERS.iter().position(|(_, g)| *g == swipe)? as u16;
+        (self.len() < Chain::MAX_LEN).then(|| Chain { len: self.len + 1, code: self.code | letter << (2 * self.len) })
+    }
+
+    /// The swipes, in order.
+    pub fn swipes(self) -> impl Iterator<Item = Gesture> {
+        (0..self.len()).map(move |i| Chain::LETTERS[usize::from(self.code >> (2 * i) & 3)].1)
+    }
+
+    pub fn letters(self) -> String {
+        (0..self.len()).map(|i| Chain::LETTERS[usize::from(self.code >> (2 * i) & 3)].0).collect()
+    }
+
+    /// Whether this chain begins with `prefix` (itself included).
+    pub fn starts_with(self, prefix: Chain) -> bool {
+        prefix.len <= self.len && self.code & ((1u16 << (2 * prefix.len)) - 1) == prefix.code
+    }
+}
+
 /// Everything a profile can bind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Gesture {
@@ -145,6 +186,9 @@ pub enum Gesture {
     /// A tap, a hold or a swipe with the palm facing one way (`palmUp.index.tap`): it wins over the
     /// plain gesture while the palm faces so. The gesture is `Gesture::PALM`'s, by index.
     Palm(Facing, u8),
+    /// Thumb swipes one after another (`chain.uul`): a swipe that starts a bound chain waits for
+    /// the next (`Chains`).
+    Chain(Chain),
 }
 
 impl Gesture {
@@ -178,6 +222,7 @@ impl Gesture {
     pub fn name(self) -> String {
         match self {
             Gesture::Palm(facing, _) => format!("{}.{}", facing.key(), self.plain().fixed_name()),
+            Gesture::Chain(chain) => format!("chain.{}", chain.letters()),
             Gesture::Band(band) => match band.finger_name() {
                 Some(finger) => format!("band.{finger}.{}", band.event_name()),
                 None => format!("band.{}", band.event_name()),
@@ -199,10 +244,12 @@ impl Gesture {
             Gesture::FlickLeft => "flick.left", Gesture::FlickRight => "flick.right",
             Gesture::Band(_) => "band",
             Gesture::Palm(..) => "palm",
+            Gesture::Chain(_) => "chain",
         }
     }
 
     pub fn from_name(name: &str) -> Option<Gesture> {
+        if let Some(letters) = name.strip_prefix("chain.") { return Chain::parse(letters).map(Gesture::Chain); }
         if let Some(rest) = name.strip_prefix("band.") {
             let (finger, event) = match rest.split_once('.') {
                 Some((finger, event)) => (Some(BAND_FINGERS.iter().position(|f| *f == finger)? as u8), event),
@@ -522,6 +569,15 @@ impl Profile {
         self.gestures.keys().chain(self.everywhere.keys()).any(|g| matches!(g, Gesture::Palm(..)) && self.action(*g, kind).is_some())
     }
 
+    /// The chains bound here on `kind` (`chain.uul`), for the swipes that may start one.
+    pub fn chains(&self, kind: HostKind) -> Vec<Chain> {
+        let mut chains: Vec<Chain> = self.gestures.keys().chain(self.everywhere.keys())
+            .filter_map(|g| match g { Gesture::Chain(c) if self.action(*g, kind).is_some() => Some(*c), _ => None }).collect();
+        chains.sort();
+        chains.dedup();
+        chains
+    }
+
     /// Whether a pinch hold needs wrist motion here (the pointer, a bound dial or flicks).
     /// Whether `middle.hold` swipe-types here (wrist motion stays warm for the next word).
     pub fn swipes(&self, kind: HostKind) -> bool { self.action(Gesture::MiddleHold, kind) == Some(&Action::Swipe) }
@@ -810,13 +866,18 @@ fn unknown_buzz(name: &str) -> String {
     format!("no buzz pattern \"{name}\" (the file's buzzes, or one of {})", BUILTIN_BUZZES.map(|(n, _)| n).join(", "))
 }
 
+const CHAIN_HOW: &str = "a chain is 2–5 thumb swipes, each u, d, l or r (up, down, left, right), like chain.uul";
+
 /// A `gestures` map (a profile's, or the set's `everywhere`) at `path`.
 fn parse_gestures(raw: &BTreeMap<String, Value>, names: &Names, path: &str) -> Result<BTreeMap<Gesture, Binding>, Error> {
     let mut gestures = BTreeMap::new();
     for (name, value) in raw {
         let path = format!("{path}.{name}");
+        if name.starts_with("chain.") && Gesture::from_name(name).is_none() {
+            return Err(Error::new(&path, CHAIN_HOW));
+        }
         let gesture = Gesture::from_name(name).ok_or_else(|| Error::new(&path, format!(
-            "unknown gesture (one of {}, or band.<event> / band.<finger>.<event>, or palmUp. / palmDown. / palmSide. before a tap, hold or swipe)", Gesture::ALL.map(Gesture::name).join(", "))))?;
+            "unknown gesture (one of {}, or band.<event> / band.<finger>.<event>, or palmUp. / palmDown. / palmSide. before a tap, hold or swipe, or chain.<letters>)", Gesture::ALL.map(Gesture::name).join(", "))))?;
         gestures.insert(gesture, parse_binding(value, gesture, names, &path)?);
     }
     Ok(gestures)
@@ -1070,6 +1131,85 @@ impl Taps {
     pub fn release(&mut self, finger: Finger, now: f64) {
         let f = self.finger(finger);
         if std::mem::take(&mut f.holding) { f.quiet_until = now + 0.3; }
+    }
+}
+
+/// A chain waits this long (s) after its last swipe for the next, like vim's `timeoutlen`.
+pub const CHAIN_GAP: f64 = 0.8;
+
+/// What thumb swipes came to (`Chains`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChainStep {
+    /// The swipes so far start a bound chain: they wait for the next (`CHAIN_GAP`).
+    Wait(Chain),
+    /// A bound chain, swiped.
+    Chain(Chain),
+    /// A plain swipe: it starts no bound chain, or nothing followed it.
+    Swipe(Gesture),
+    /// Swipes that start a bound chain but stopped short of one, or went off it.
+    Dead(Chain),
+}
+
+/// Thumb swipes into bound chains (`chain.uul`), the way vim reads key sequences. A swipe that
+/// starts no bound chain is a plain swipe at once; one that does waits `CHAIN_GAP` for the next;
+/// a whole chain no longer one goes on from runs at once.
+#[derive(Debug, Default)]
+pub struct Chains {
+    so_far: Chain,
+    /// When `so_far` began, and its last swipe.
+    started: f64,
+    last: f64,
+}
+
+impl Chains {
+    /// The swipes waiting for the next, if any.
+    pub fn pending(&self) -> Option<Chain> { (!self.so_far.is_empty()).then_some(self.so_far) }
+
+    /// Seconds since the swipes waiting began.
+    pub fn age(&self, now: f64) -> f64 { now - self.started }
+
+    pub fn clear(&mut self) { self.so_far = Chain::default(); }
+
+    /// One thumb swipe (`Gesture::SwipeUp` …), with the chains bound now. What it came to, in
+    /// order: what was waiting, if this swipe went off every chain it started, then its own step.
+    pub fn swipe(&mut self, swipe: Gesture, now: f64, bound: &[Chain]) -> Vec<ChainStep> {
+        let starts = |chain: &Chain| bound.iter().any(|b| b.starts_with(*chain));
+        let mut steps = Vec::new();
+        let chain = match self.so_far.push(swipe).filter(starts) {
+            Some(chain) => chain,
+            None => {
+                steps.extend(self.finish(bound));
+                match Chain::default().push(swipe).filter(starts) {
+                    Some(chain) => chain,
+                    None => { steps.push(ChainStep::Swipe(swipe)); return steps; }
+                }
+            }
+        };
+        if self.so_far.is_empty() { self.started = now; }
+        if bound.contains(&chain) && !bound.iter().any(|b| b.len() > chain.len() && b.starts_with(chain)) {
+            self.clear();
+            steps.push(ChainStep::Chain(chain));
+        } else {
+            self.so_far = chain;
+            self.last = now;
+            steps.push(ChainStep::Wait(chain));
+        }
+        steps
+    }
+
+    /// The swipes waiting, once `CHAIN_GAP` has passed with no other.
+    pub fn poll(&mut self, now: f64, bound: &[Chain]) -> Option<ChainStep> {
+        if self.so_far.is_empty() || now - self.last < CHAIN_GAP { return None; }
+        self.finish(bound)
+    }
+
+    /// The swipes waiting, now: a bound chain, one plain swipe, or a dead end.
+    pub fn finish(&mut self, bound: &[Chain]) -> Option<ChainStep> {
+        let chain = std::mem::take(&mut self.so_far);
+        if chain.is_empty() { return None; }
+        Some(if bound.contains(&chain) { ChainStep::Chain(chain) }
+             else if chain.len() == 1 { ChainStep::Swipe(chain.swipes().next().expect("one swipe")) }
+             else { ChainStep::Dead(chain) })
     }
 }
 

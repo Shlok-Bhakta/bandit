@@ -355,7 +355,7 @@ enum ChangeText {
         if a.apps != b.apps { changes.append("apps") }
         if a.symbol != b.symbol || a.color != b.color || a.description != b.description { changes.append("look") }
         let gestures = Set(a.gestures.keys).union(b.gestures.keys).filter { a.gestures[$0] != b.gestures[$0] }
-        let named = ProfileGesture.allCases.filter { gestures.contains($0.rawValue) }.map(\.title) + gestures.filter { ProfileGesture(rawValue: $0) == nil }.sorted()
+        let named = ProfileGesture.bound(in: gestures).map(\.title) + gestures.filter { ProfileGesture(rawValue: $0) == nil }.sorted()
         changes += named.prefix(4)
         if named.count > 4 { changes.append("\(named.count - 4) more gestures") }
         if a.extra != b.extra { changes.append("other fields") }

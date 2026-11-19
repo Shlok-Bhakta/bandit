@@ -5,10 +5,11 @@ import Foundation
 
 extension ProfileGesture {
     public enum Group: String, CaseIterable, Sendable {
-        case index = "Taps", middle = "Holds", swipe = "Swipes", dial = "Dial", flick = "Flicks", band = "Band events (experimental)", palm = "Palm up or down (experimental)"
+        case index = "Taps", middle = "Holds", swipe = "Swipes", dial = "Dial", flick = "Flicks", band = "Band events (experimental)", palm = "Palm up or down (experimental)", chain = "Swipe chains (experimental)"
     }
 
     public var group: Group {
+        if chainLetters != nil { return .chain }
         if plain != self { return .palm }
         if rawValue.hasPrefix("band.") { return .band }
         if rawValue.hasPrefix("flick.") { return .flick }
@@ -19,6 +20,7 @@ extension ProfileGesture {
     }
 
     public var title: String {
+        if let letters = chainLetters { return "Chain " + String(letters.map { Self.chainArrows[$0] ?? $0 }) }
         if plain != self {
             let facing = rawValue.hasPrefix("palmUp.") ? "Palm up" : rawValue.hasPrefix("palmDown.") ? "Palm down" : "Palm sideways"
             return "\(facing): \(plain.title.lowercased())"
@@ -42,7 +44,13 @@ extension ProfileGesture {
         }
     }
 
+    /// A chain's letters as the arrows they are.
+    static let chainArrows: [Character: Character] = ["u": "↑", "d": "↓", "l": "←", "r": "→"]
+    /// What the Reference says about chains (one entry for all of them).
+    public static let chainDetail = "Thumb swipes one after another, 2–5 of u d l r (chain.uul: up, up, left), like a vim key sequence. A swipe that starts a bound chain waits 0.8 s for the next (a tick on the band each); one that starts none is the plain swipe at once. A chain nothing longer goes on from runs at once; swipes that stop short of one are a dead end (a quick double buzz). The Cardputer lists what's left meanwhile. Experimental firmware."
+
     public var detail: String {
+        if chainLetters != nil { return Self.chainDetail }
         if plain != self { return "\(plain.detail) Only while the palm faces this way (the Cardputer's O teaches it your wrist); it wins over the plain gesture. Experimental firmware." }
         return switch self {
         case .indexTap, .indexDoubleTap, .indexTripleTap: "Tap the index finger to the thumb. A single tap waits 0.4 s only if the double tap is bound too."
@@ -164,7 +172,7 @@ extension ProfileFormat {
     /// A self-contained description of the format to paste into an AI assistant with a file, so it
     /// can edit it without the docs.
     public static var assistantBrief: String {
-        let gestures = ProfileGesture.allCases.map { "- `\($0.rawValue)`: \($0.detail)" }.joined(separator: "\n")
+        let gestures = (ProfileGesture.allCases.map { "- `\($0.rawValue)`: \($0.detail)" } + ["- `chain.<letters>`: \(ProfileGesture.chainDetail)"]).joined(separator: "\n")
         let actions = actionReference.map { "- `\($0.action)`: \($0.meaning)" }.joined(separator: "\n")
         return """
         This is a bandit-profiles file (version 1): gesture profiles for a Meta Neural Band remote dongle. Edit it as I ask and reply with the whole file as one JSON code block.

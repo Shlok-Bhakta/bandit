@@ -293,3 +293,81 @@ fn palm_gestures() {
     assert_eq!(profile.max_taps(Finger::Index, HostKind::Mac), 2);
     assert_eq!(profile.action(Gesture::from_name("palmUp.index.doubleTap").unwrap(), HostKind::Mac), Some(&Action::Media(Media::Next)));
 }
+
+fn chain(letters: &str) -> Chain {
+    letters.chars().fold(Chain::default(), |chain, l| chain.push(Chain::LETTERS.iter().find(|(x, _)| *x == l).unwrap().1).unwrap())
+}
+
+#[test]
+fn chains_read_and_name() {
+    let uul = Gesture::from_name("chain.uul").unwrap();
+    assert_eq!(uul, Gesture::Chain(chain("uul")));
+    assert_eq!(uul.name(), "chain.uul");
+    assert_eq!(chain("uul").swipes().collect::<Vec<_>>(), [Gesture::SwipeUp, Gesture::SwipeUp, Gesture::SwipeLeft]);
+    assert!(chain("uul").starts_with(chain("uu")) && chain("uul").starts_with(chain("uul")) && !chain("uul").starts_with(chain("ul")));
+    assert_eq!(Gesture::from_name("chain.rdlur").unwrap().name(), "chain.rdlur");
+    for bad in ["chain.u", "chain.uuuuuu", "chain.", "chain.uxl", "chain.UU", "palmUp.chain.uu"] { assert!(Gesture::from_name(bad).is_none(), "{bad}"); }
+    let set = ProfileSet::parse(r#"{"format": "bandit-profiles", "version": 1, "everywhere": {"chain.dd": "profile:back"}, "profiles": [
+        {"id": "a", "name": "A", "gestures": {"swipe.up": "key:up", "chain.uul": "key:cmd+w", "chain.ur": {"mac": "key:cmd+t"}}}]}"#).unwrap();
+    let profile = &set.profiles[0];
+    let names = |kind| profile.chains(kind).into_iter().map(Chain::letters).collect::<Vec<_>>();
+    assert_eq!(names(HostKind::Mac), ["dd", "ur", "uul"]);
+    assert_eq!(names(HostKind::Phone), ["dd", "uul"]);
+    // Like a swipe: nothing held.
+    let held = ProfileSet::parse(r#"{"format": "bandit-profiles", "version": 1, "profiles": [{"id": "a", "name": "A", "gestures": {"chain.uu": "hold:alt+space"}}]}"#).unwrap_err();
+    assert_eq!(held.path, "profiles[0].gestures.chain.uu");
+    let bad = ProfileSet::parse(r#"{"format": "bandit-profiles", "version": 1, "profiles": [{"id": "a", "name": "A", "gestures": {"chain.ux": "key:a"}}]}"#).unwrap_err();
+    assert_eq!(bad.message, "a chain is 2–5 thumb swipes, each u, d, l or r (up, down, left, right), like chain.uul");
+}
+
+#[test]
+fn chains_resolve_like_vim() {
+    use ChainStep::{Chain as Whole, Dead, Swipe, Wait};
+    let (up, down, left, right) = (Gesture::SwipeUp, Gesture::SwipeDown, Gesture::SwipeLeft, Gesture::SwipeRight);
+    let bound = [chain("uu"), chain("uul"), chain("dr")];
+    let mut chains = Chains::default();
+    // A swipe that starts no chain: at once.
+    assert_eq!(chains.swipe(left, 0.0, &bound), [Swipe(left)]);
+    // One that does waits, and alone after the gap is the plain swipe.
+    assert_eq!(chains.swipe(up, 1.0, &bound), [Wait(chain("u"))]);
+    assert_eq!(chains.poll(1.0 + CHAIN_GAP - 0.01, &bound), None);
+    assert_eq!(chains.poll(1.0 + CHAIN_GAP, &bound), Some(Swipe(up)));
+    // uu is whole but uul goes on from it: it waits, then runs.
+    assert_eq!(chains.swipe(up, 3.0, &bound), [Wait(chain("u"))]);
+    assert_eq!(chains.swipe(up, 3.5, &bound), [Wait(chain("uu"))]);
+    assert_eq!(chains.pending(), Some(chain("uu")));
+    assert_eq!(chains.poll(4.0, &bound), None);
+    assert_eq!(chains.poll(4.35, &bound), Some(Whole(chain("uu"))));
+    // uul: nothing goes on from it, so at once.
+    chains.swipe(up, 5.0, &bound);
+    chains.swipe(up, 5.3, &bound);
+    assert_eq!(chains.swipe(left, 5.6, &bound), [Whole(chain("uul"))]);
+    assert_eq!(chains.pending(), None);
+    // uu then d: uu runs, and d starts dr.
+    chains.swipe(up, 7.0, &bound);
+    chains.swipe(up, 7.3, &bound);
+    assert_eq!(chains.swipe(down, 7.6, &bound), [Whole(chain("uu")), Wait(chain("d"))]);
+    assert_eq!(chains.swipe(right, 7.9, &bound), [Whole(chain("dr"))]);
+    // u then d: u was the plain swipe; d waits. Then l: d alone is the plain swipe, l starts nothing.
+    chains.swipe(up, 9.0, &bound);
+    assert_eq!(chains.swipe(down, 9.3, &bound), [Swipe(up), Wait(chain("d"))]);
+    assert_eq!(chains.swipe(left, 9.6, &bound), [Swipe(down), Swipe(left)]);
+    // Two of a longer chain, then off it: a dead end, and the new swipe on its own.
+    let bound = [chain("uuld")];
+    chains.swipe(up, 11.0, &bound);
+    chains.swipe(up, 11.3, &bound);
+    assert_eq!(chains.swipe(right, 11.6, &bound), [Dead(chain("uu")), Swipe(right)]);
+    chains.swipe(up, 13.0, &bound);
+    chains.swipe(up, 13.3, &bound);
+    chains.swipe(left, 13.6, &bound);
+    assert_eq!(chains.age(14.0), 1.0);
+    assert_eq!(chains.poll(14.4, &bound), Some(Dead(chain("uul"))));
+    // Another gesture ends what waits.
+    chains.swipe(up, 15.0, &bound);
+    assert_eq!(chains.finish(&bound), Some(Swipe(up)));
+    assert_eq!(chains.finish(&bound), None);
+    // Five long: whole at once.
+    let bound = [chain("udlru")];
+    let steps: Vec<_> = chain("udlru").swipes().flat_map(|swipe| chains.swipe(swipe, 16.0, &bound)).collect();
+    assert_eq!(steps, [Wait(chain("u")), Wait(chain("ud")), Wait(chain("udl")), Wait(chain("udlr")), Whole(chain("udlru"))]);
+}

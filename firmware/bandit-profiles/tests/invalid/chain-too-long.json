@@ -1,0 +1,7 @@
+{
+  "format": "bandit-profiles",
+  "version": 1,
+  "profiles": [
+    { "id": "a", "name": "A", "gestures": { "chain.udlrud": "key:cmd+w" } }
+  ]
+}

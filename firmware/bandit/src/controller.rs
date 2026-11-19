@@ -8,7 +8,7 @@ use band_core::gestures::{GestureRouter, Recognized, Swipe, Tap};
 use band_core::haptics::HapticsCommand;
 use band_core::session::BandSession;
 use log::{info, warn};
-use bandit_profiles::{Action as Do, BandEvent, Button, Feedback, Finger, Gesture, HostTarget, Media, Profile, Taps};
+use bandit_profiles::{Action as Do, BandEvent, Button, Chain, ChainStep, Chains, Feedback, Finger, Gesture, HostTarget, Media, Profile, Taps};
 
 use crate::control;
 use crate::remote::{buttons, keys, Action, Kind, MediaKey, Remote};
@@ -91,6 +91,11 @@ const PRESS_TWICE: f64 = 0.25;
 /// A light tick on the band for each dial step that did something, so the dial feels like a knob
 /// with detents (its shortest pulse, gently).
 const DIAL_TICK: bandit_profiles::Pulse = bandit_profiles::Pulse { at_ms: 0, ms: 20, strength: 35 };
+/// Swipes that stopped short of every chain they started (a dead end): two quick buzzes, shorter
+/// and closer than `double`, unlike the tick each swipe of a chain gets.
+const CHAIN_DEAD: [bandit_profiles::Pulse; 2] = [
+    bandit_profiles::Pulse { at_ms: 0, ms: 35, strength: 60 }, bandit_profiles::Pulse { at_ms: 95, ms: 35, strength: 60 },
+];
 /// Swipe typing: the most samples of a word's trace (~100 a second), the fewest worth decoding,
 /// how many guesses are kept, how long an index tap swaps in the next one (s), and how long wrist
 /// motion stays on after a word, so the next starts at once (turning it on takes the band ~0.8 s).
@@ -229,6 +234,11 @@ pub struct Controller<'a> {
     /// The host and profile the taps being counted were for (`Remote::generation`): a tap still
     /// waiting for a second one when that changes is dropped, not acted on somewhere else.
     taps_for: u32,
+    /// Thumb swipes into the profile's chains (`chain.uul`), for the host and profile they were
+    /// swiped in (`Remote::generation`), and when the last came.
+    chains: Chains,
+    chains_for: u32,
+    chain_last: f64,
     menu: Option<Menu>,
     /// When the menu last closed: what the band writes just after is the rest of that letter.
     menu_closed: f64,
@@ -283,6 +293,7 @@ impl<'a> Controller<'a> {
         Self {
             remote, router: GestureRouter::default(), knob: VolumeKnob::new(), haptics: Default::default(), alerts_until: f64::NEG_INFINITY, next_ring: f64::NEG_INFINITY,
             gestures: 0, orientations: 0, swipe: None, swiped_trace: None, swiped: None, up_at: f64::NEG_INFINITY, facing: band_core::controls::palm::Palm::Down, motion_field: 0, battery_detail: None, motion: 0, hold: None, last_writing_request: f64::NEG_INFINITY, talking: None, voice: None, taps: Taps::default(), taps_for: remote.generation(),
+            chains: Chains::default(), chains_for: remote.generation(), chain_last: f64::NEG_INFINITY,
             menu: None, menu_closed: f64::NEG_INFINITY, quiet_off: false,
             hold_seen: f64::NEG_INFINITY, pointer: Pointer::default(), up: None,
             write_awake_until: f64::NEG_INFINITY, was_typing: false, burst: None, pointer_warm_until: f64::NEG_INFINITY, pointing: None, click_until: f64::NEG_INFINITY, arm_dial: false,
@@ -576,6 +587,8 @@ impl<'a> Controller<'a> {
                 }
                 let Some(recognized) = self.router.gesture(&message, now) else { return };
                 info!("RECOGNIZED: {recognized:?}");
+                // Another gesture ends a chain waiting: it runs first, as swiped so far.
+                if !matches!(recognized, Recognized::Swipe(_)) { self.end_chain(now, "another gesture came"); }
                 let Some(active) = active else { return };
                 let taps = |finger| active.profile().max_taps(finger, active.kind.host_kind());
                 match recognized {
@@ -638,7 +651,7 @@ impl<'a> Controller<'a> {
                             action => { info!("GESTURE: {}: {action:?}", held.name()); self.perform(&action, held, &active.set, now); }
                         }
                     }
-                    Recognized::Swipe(swipe) => self.gesture(match swipe {
+                    Recognized::Swipe(swipe) => self.chain_swipe(match swipe {
                         Swipe::Up => Gesture::SwipeUp, Swipe::Down => Gesture::SwipeDown,
                         Swipe::Left => Gesture::SwipeLeft, Swipe::Right => Gesture::SwipeRight,
                     }, now),
@@ -766,6 +779,7 @@ impl<'a> Controller<'a> {
             if self.remote.generation() != self.taps_for { break; }
             if let Some(gesture) = Gesture::taps(finger, count) { self.gesture(gesture, now); }
         }
+        self.poll_chain(now);
         let active = self.active();
         // Wrist motion streams ~70 messages a second: only while a pinch hold can use it, in a
         // profile that has a use for it (the dial, or the pointer).
@@ -1052,10 +1066,106 @@ impl Controller<'_> {
     }
 }
 
+impl Controller<'_> {
+    /// The chains bound on the active host (none: every swipe is plain, at once).
+    fn bound_chains(&self) -> Vec<Chain> {
+        self.active().map(|a| a.profile().chains(a.kind.host_kind())).unwrap_or_default()
+    }
+
+    /// Forgets a chain swiped for another host or profile (dropped, not run somewhere else).
+    fn check_chain(&mut self) {
+        let generation = self.remote.generation();
+        if generation == self.chains_for { return; }
+        self.chains_for = generation;
+        if let Some(chain) = self.chains.pending() {
+            info!("CHAIN: {} dropped: the host or profile changed", chain.letters());
+            self.chains.clear();
+            crate::cardputer::chain(None);
+        }
+    }
+
+    /// A thumb swipe, through the profile's chains (`Chains`): a plain swipe at once if it starts
+    /// none, else a tick and a wait for the next.
+    fn chain_swipe(&mut self, swipe: Gesture, now: f64) {
+        self.check_chain();
+        let bound = self.bound_chains();
+        if bound.is_empty() { return self.gesture(swipe, now); }
+        let gap = now - std::mem::replace(&mut self.chain_last, now);
+        // What waited, if this swipe breaks it off: how long since its first swipe.
+        let waited = self.chains.age(now);
+        let steps = self.chains.swipe(swipe, now, &bound);
+        let last = steps.len() - 1;
+        for (i, step) in steps.into_iter().enumerate() {
+            let own = i == last;
+            if own && matches!(step, ChainStep::Wait(_) | ChainStep::Chain(_)) { self.play(now, &[DIAL_TICK]); }
+            let why = if !own { "the next swipe went off it".into() }
+                      else if gap < 10.0 { format!("{:.0} ms after the last swipe", gap * 1e3) } else { "the first swipe in a while".into() };
+            // A swipe of its own (it starts no chain) runs at once.
+            let age = match step { ChainStep::Swipe(_) if own => None, _ if own => Some(self.chains.age(now)), _ => Some(waited) };
+            self.chain_step(step, now, &bound, age, &why);
+            // It switched the host or profile: what's left was swiped for the old one.
+            if self.remote.generation() != self.chains_for { return self.check_chain(); }
+        }
+    }
+
+    /// The chain waiting, once `CHAIN_GAP` passes with no swipe.
+    fn poll_chain(&mut self, now: f64) {
+        self.check_chain();
+        if self.chains.pending().is_none() { return; }
+        let bound = self.bound_chains();
+        let age = Some(self.chains.age(now));
+        if let Some(step) = self.chains.poll(now, &bound) { self.chain_step(step, now, &bound, age, "nothing followed"); }
+    }
+
+    /// The chain waiting, now (`why`): another gesture came.
+    fn end_chain(&mut self, now: f64, why: &str) {
+        self.check_chain();
+        if self.chains.pending().is_none() { return; }
+        let bound = self.bound_chains();
+        let age = Some(self.chains.age(now));
+        if let Some(step) = self.chains.finish(&bound) { self.chain_step(step, now, &bound, age, why); }
+    }
+
+    /// What swipes came to: a wait (the Cardputer lists the ways on), a chain's or a plain swipe's
+    /// action, or a dead end. `age`: since the chain's first swipe (None: a swipe that waited not at all).
+    fn chain_step(&mut self, step: ChainStep, now: f64, bound: &[Chain], age: Option<f64>, why: &str) {
+        let ms = age.unwrap_or(0.0) * 1e3;
+        match step {
+            ChainStep::Wait(chain) => {
+                info!("CHAIN: {} waits {:.0} ms for more ({why})", chain.letters(), bandit_profiles::CHAIN_GAP * 1e3);
+                let Some(active) = self.active() else { return };
+                let stop = if chain.len() == 1 { chain.swipes().next() } else { Some(Gesture::Chain(chain)) };
+                let mut ways: Vec<(String, &Do)> = stop.and_then(|g| active.action(g)).map(|a| (String::new(), a)).into_iter().collect();
+                for longer in bound.iter().filter(|b| b.len() > chain.len() && b.starts_with(chain)) {
+                    if let Some(action) = active.action(Gesture::Chain(*longer)) { ways.push((longer.letters()[chain.len()..].to_string(), action)); }
+                }
+                crate::cardputer::chain(Some((chain.letters(), ways)));
+            }
+            ChainStep::Chain(chain) => {
+                info!("CHAIN: {} runs, {ms:.0} ms from its first swipe ({why})", chain.letters());
+                crate::cardputer::chain(None);
+                self.gesture(Gesture::Chain(chain), now);
+            }
+            ChainStep::Swipe(swipe) => {
+                if age.is_some() { info!("CHAIN: {} on its own after {ms:.0} ms ({why})", swipe.name()); }
+                else { info!("CHAIN: {} starts no chain: at once", swipe.name()); }
+                crate::cardputer::chain(None);
+                self.gesture(swipe, now);
+            }
+            ChainStep::Dead(chain) => {
+                info!("CHAIN: {} is a dead end after {ms:.0} ms ({why})", chain.letters());
+                crate::cardputer::chain(None);
+                self.play(now, &CHAIN_DEAD);
+            }
+        }
+    }
+}
+
 impl Drop for Controller<'_> {
     /// The band went away mid push-to-talk: don't leave ⌥Space held on the computer.
     fn drop(&mut self) {
         crate::cardputer::menu(false);
+        crate::cardputer::chain(None);
         if let Some((handle, _)) = self.talking.take() { self.remote.release(handle); }
         if let Some((handle, ..)) = self.voice.take() { self.remote.release_media(handle); }
         self.end_switcher();

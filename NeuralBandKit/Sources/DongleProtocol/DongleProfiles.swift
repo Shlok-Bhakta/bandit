@@ -118,7 +118,7 @@ public struct ProfileGesture: RawRepresentable, Hashable, CaseIterable, Sendable
     public let rawValue: String
     private init(_ name: String) { rawValue = name }
     public init?(rawValue: String) {
-        guard Self.allCases.contains(where: { $0.rawValue == rawValue }) else { return nil }
+        guard Self.chainLetters(rawValue) != nil || Self.allCases.contains(where: { $0.rawValue == rawValue }) else { return nil }
         self.rawValue = rawValue
     }
     public static let indexTap = Self("index.tap")
@@ -156,7 +156,24 @@ public struct ProfileGesture: RawRepresentable, Hashable, CaseIterable, Sendable
         guard let dot = rawValue.firstIndex(of: "."), Self.palmFacings.contains(String(rawValue[..<dot])) else { return self }
         return Self(String(rawValue[rawValue.index(after: dot)...]))
     }
-    public var requiresNewFirmware: Bool { rawValue.hasPrefix("flick.") || rawValue.hasPrefix("band.") || plain != self }
+    /// Thumb swipes one after another (`chain.uul`, 2–5 of u d l r), like a vim key sequence
+    /// (experimental firmware). Not in `allCases`: there are 1,360 of them.
+    public static let chainSwipes: [Character: Self] = ["u": .swipeUp, "d": .swipeDown, "l": .swipeLeft, "r": .swipeRight]
+    public static func chain(_ letters: String) -> Self? { chainLetters("chain." + letters) != nil ? Self("chain." + letters) : nil }
+    static func chainLetters(_ name: String) -> String? {
+        guard name.hasPrefix("chain.") else { return nil }
+        let letters = String(name.dropFirst("chain.".count))
+        return (2...5).contains(letters.count) && letters.allSatisfy { chainSwipes[$0] != nil } ? letters : nil
+    }
+    /// A chain's letters (`uul`), if it's one.
+    public var chainLetters: String? { Self.chainLetters(rawValue) }
+    /// The gestures a map binds, in the catalog's order, then its chains in byte order.
+    public static func bound(in names: some Collection<String>) -> [Self] {
+        let names = Set(names)
+        return allCases.filter { names.contains($0.rawValue) } + names.compactMap(chainOf).sorted { JSONObject.byteOrder($0.rawValue, $1.rawValue) }
+    }
+    private static func chainOf(_ name: String) -> Self? { chainLetters(name).map { _ in Self(name) } }
+    public var requiresNewFirmware: Bool { rawValue.hasPrefix("flick.") || rawValue.hasPrefix("band.") || plain != self || chainLetters != nil }
 }
 
 public enum MediaKey: String, CaseIterable, Sendable {
@@ -544,13 +561,16 @@ extension ProfileFormat {
         "unknown host kind \"\(name)\" (one of \(ProfileHosts.allCases.map(\.rawValue).joined(separator: ", ")))"
     }
 
+    static let chainHow = "a chain is 2–5 thumb swipes, each u, d, l or r (up, down, left, right), like chain.uul"
+
     /// A `gestures` map (a profile's, or the set's `everywhere`) at `path`.
     static func parseGestures(_ raw: JSONObject, ids: [String], path: String, buzzes: [String: Pattern]) throws -> [ProfileGesture: ParsedProfileSet.Binding] {
         var gestures: [ProfileGesture: ParsedProfileSet.Binding] = [:]
         for member in raw.sortedUnique {
             let path = "\(path).\(member.key)"
             guard let gesture = ProfileGesture(rawValue: member.key) else {
-                throw ProfileError(path, "unknown gesture (one of \(ProfileGesture.named.map(\.rawValue).joined(separator: ", ")), or band.<event> / band.<finger>.<event>)")
+                if member.key.hasPrefix("chain.") { throw ProfileError(path, chainHow) }
+                throw ProfileError(path, "unknown gesture (one of \(ProfileGesture.named.map(\.rawValue).joined(separator: ", ")), or band.<event> / band.<finger>.<event>, or palmUp. / palmDown. / palmSide. before a tap, hold or swipe, or chain.<letters>)")
             }
             gestures[gesture] = try parseBinding(member.value, gesture: gesture, ids: ids, path: path, buzzes: buzzes)
         }
@@ -871,9 +891,9 @@ public struct GestureProfileSet: Equatable, Sendable {
         return gestures
     }
 
-    /// Known gestures in the catalog's order, then unknown names in byte order.
+    /// Known gestures in the catalog's order (then chains), then unknown names in byte order.
     static func gesturesJSON(_ gestures: [String: GestureBinding]) -> JSONValue {
-        let known = ProfileGesture.allCases.map(\.rawValue).filter { gestures[$0] != nil }
+        let known = ProfileGesture.bound(in: gestures.keys).map(\.rawValue)
         let unknown = gestures.keys.filter { ProfileGesture(rawValue: $0) == nil }.sorted(by: JSONObject.byteOrder)
         return .object(JSONObject((known + unknown).map { .init($0, gestures[$0]!.json) }))
     }

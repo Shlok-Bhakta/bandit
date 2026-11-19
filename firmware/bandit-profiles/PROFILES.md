@@ -105,6 +105,20 @@ profiles take about 2.5 KB.
 | `flick.up` · `flick.down` · `flick.left` · `flick.right` | Pinch, hold, and flick the wrist (the way the air mouse would go: bend the hand up or down, or swing it left or right). It fires during the hold, once per flick, so you can flick again before letting go. Firmware 0.15.0 |
 | `band.<event>` · `band.<finger>.<event>` | Whatever the band itself reports, as it reports it (below). Firmware 0.15.0 |
 | `palmUp.<gesture>` · `palmDown.<gesture>` · `palmSide.<gesture>` | A tap, hold or swipe (not the dial or flicks) with the palm facing up, down or sideways, like `palmUp.index.tap`. It wins over the plain gesture while the palm faces so; the plain one still works the other ways. Experimental firmware 0.22.2 |
+| `chain.<letters>` | Thumb swipes one after another, like a vim key sequence: 2–5 of `u` `d` `l` `r` (up, down, left, right), like `chain.uul` (up, up, left). Experimental firmware |
+
+**Chains** read swipes the way vim reads keys. A swipe that starts no bound chain is the plain
+swipe at once (no delay), so `swipe.left` stays instant unless a chain starts with `l`. One that
+starts a chain ticks on the band and waits 0.8 s for the next; each swipe that keeps to a chain
+ticks and waits again. A whole chain runs at once when no longer chain goes on from it, else
+after the wait. Nothing more after a single swipe is that plain swipe (`swipe.up` and
+`chain.uul` can share the `u`, which then waits). Swipes that stop short of every chain they
+started, or go off them, are a dead end: two quick buzzes, and nothing is sent. A swipe that goes
+off a chain ends it (it runs, if it's whole) and starts afresh itself, and any other gesture ends
+it the same way, first. While one waits the Cardputer lists what's left of each chain and what it
+runs. Bind frequent commands to short chains, rare ones to longer ones. Like a swipe, a chain
+can't take `hold:`, `mouse:point` or `swipe`. Chains are thumb swipes the band classifies itself:
+no wrist motion, no extra battery.
 
 **Flicks** need wrist motion, so the first flick of a pinch waits for it to start (a moment), and
 the motion stays on for 30 s after a pinch in a profile with flicks. A flick back the other way

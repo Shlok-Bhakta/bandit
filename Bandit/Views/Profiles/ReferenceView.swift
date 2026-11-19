@@ -29,6 +29,15 @@ struct ReferenceView: View {
                             Text(gesture.detail).font(.caption).foregroundStyle(.secondary)
                         }
                     }
+                    if group == .chain {
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack {
+                                Image(systemName: "link").foregroundStyle(ProfileGesture.swipeUp.tint).frame(width: 22)
+                                Text("chain.<letters>").font(.callout.monospaced().weight(.semibold)).textSelection(.enabled)
+                            }
+                            Text(ProfileGesture.chainDetail).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
                 }
             }
             Section {

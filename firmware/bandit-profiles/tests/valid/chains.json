@@ -1,0 +1,21 @@
+{
+  "format": "bandit-profiles",
+  "version": 1,
+  "name": "Swipe chains",
+  "everywhere": {
+    "chain.dd": "profile:back"
+  },
+  "profiles": [
+    {
+      "id": "desk",
+      "name": "Desk",
+      "gestures": {
+        "swipe.up": "key:up",
+        "chain.uu": "key:cmd+tab",
+        "chain.uul": "key:cmd+w",
+        "chain.ur": { "mac": "key:cmd+t", "default": "key:ctrl+t", "buzz": "tick" },
+        "chain.udlru": "menu"
+      }
+    }
+  ]
+}

@@ -43,6 +43,16 @@ static MENU_OPEN: AtomicBool = AtomicBool::new(false);
 /// The letter menu opened or closed (the controller calls this).
 pub fn menu(open: bool) { MENU_OPEN.store(open, Ordering::Relaxed); }
 
+/// A swipe chain waiting for its next swipe (the controller says): its letters so far, and the
+/// letters left of each way on, with what it runs.
+static CHAIN: Mutex<Option<(String, Vec<(String, String)>)>> = Mutex::new(None);
+
+/// A swipe chain waits (its letters, each way on: the letters left, empty for stopping here, and
+/// its action), or no longer does (None). The controller calls this.
+pub fn chain(waiting: Option<(String, Vec<(String, &bandit_profiles::Action)>)>) {
+    *CHAIN.lock().unwrap() = waiting.map(|(so_far, ways)| (so_far, ways.into_iter().map(|(rest, action)| (rest, action_name(action))).collect()));
+}
+
 /// The last gesture and what it did, and when.
 static GESTURE: Mutex<Option<(String, Instant)>> = Mutex::new(None);
 
@@ -60,6 +70,7 @@ fn gesture_name(name: &str) -> String {
     for (key, words) in [("palmUp.", "Up"), ("palmDown.", "Down"), ("palmSide.", "Side")] {
         if let Some(rest) = name.strip_prefix(key) { return format!("{words} {}", gesture_name(rest).to_lowercase()); }
     }
+    if let Some(letters) = name.strip_prefix("chain.") { return format!("Chain {}", letters.to_uppercase()); }
     let words = match name {
         "index.doubleTap" => "Index double tap", "index.tripleTap" => "Index triple tap",
         "middle.doubleTap" => "Middle double tap", "middle.tripleTap" => "Middle triple tap",
@@ -145,7 +156,7 @@ fn gesture_rows(profile: &bandit_profiles::Profile, kind: bandit_profiles::HostK
     let mut rows = Vec::new();
     if profile.pointer { rows.push(("Pinch + move".to_string(), "Mouse pointer".to_string())); }
     if profile.typing { rows.push(("Write in the air".to_string(), "Typed".to_string())); }
-    let band = profile.gestures.keys().chain(profile.everywhere.keys()).filter(|g| matches!(g, Gesture::Band(_) | Gesture::Palm(..)));
+    let band = profile.gestures.keys().chain(profile.everywhere.keys()).filter(|g| matches!(g, Gesture::Band(_) | Gesture::Palm(..) | Gesture::Chain(_)));
     let mut seen = Vec::new();
     for gesture in Gesture::ALL.iter().chain(band) {
         if seen.contains(gesture) { continue; }
@@ -656,6 +667,8 @@ struct View {
     gestures: Option<Vec<(String, String)>>,
     /// While the letter menu waits: (letter, what it does).
     menu: Option<Vec<(char, String)>>,
+    /// While a swipe chain waits: its letters, and (letters left, what it runs) for each way on.
+    chain: Option<(String, Vec<(String, String)>)>,
     /// On the palm screen: the band's roll now (degrees), while it's fresh.
     palm_roll: Option<i32>,
     /// An animation frame (the live dot breathing, the search dots), while one runs.
@@ -722,7 +735,7 @@ impl<'d> Ui<'d> {
             // G0 (main.rs acts on it): it wakes the screen too.
             if unsafe { esp_idf_svc::sys::gpio_get_level(0) } == 0 { self.wake(); }
             // The letter menu: a glance at the letters, so it lights the screen while it waits.
-            if MENU_OPEN.load(Ordering::Relaxed) { self.wake(); }
+            if MENU_OPEN.load(Ordering::Relaxed) || CHAIN.lock().unwrap().is_some() { self.wake(); }
             // Twice a second while it's watched (the signal screen, `SIGNAL on`), else for the bars.
             if Instant::now() >= next_signal {
                 let watched = self.screen == Screen::Signal || control::SIGNAL_LOG.load(Ordering::Relaxed);
@@ -858,6 +871,7 @@ impl<'d> Ui<'d> {
                 .filter(|(_, at)| control::uptime() - at < 1.0).map(|(roll, _)| roll.round() as i32)).flatten(),
             menu: MENU_OPEN.load(Ordering::Relaxed).then(|| crate::profiles::current().menu.iter()
                 .map(|(letter, action)| (letter.to_ascii_uppercase(), action_name(action))).collect()),
+            chain: CHAIN.lock().unwrap().clone(),
             tick: if animating { (uptime.as_millis() / 500) as u32 } else { 0 },
         }
     }
@@ -1002,6 +1016,7 @@ impl<'d> Ui<'d> {
         self.frame.clear(BG);
         self.status_bar(view);
         if view.menu.is_some() { return self.menu(view); }
+        if view.chain.is_some() { return self.chain(view); }
         match view.screen {
             Screen::Help => return self.help(view),
             Screen::Signal => return self.signal(view),
@@ -1196,6 +1211,23 @@ impl<'d> Ui<'d> {
             f.text::<fonts::u8g2_font_helvR10_tr>(&fit::<fonts::u8g2_font_helvR10_tr>(action, 94), x + 16, y, HorizontalAlignment::Left, TEXT);
         }
         f.text::<fonts::u8g2_font_helvR08_tr>("write a letter in the air", WIDTH as i32 / 2, 133, HorizontalAlignment::Center, DIM);
+    }
+
+    /// A swipe chain waiting, over whatever screen is up (like the letter menu): its swipes so
+    /// far, then two columns of the swipes left of each chain and what it runs ("stop": no more).
+    fn chain(&mut self, view: &View) {
+        let Some((so_far, ways)) = view.chain.as_ref() else { return };
+        let f = &mut self.frame;
+        let width = f.text::<fonts::u8g2_font_helvB08_tr>("CHAIN", 8, 32, HorizontalAlignment::Left, LIGHT);
+        f.text::<fonts::u8g2_font_helvB10_tr>(&so_far.to_uppercase(), 16 + width, 33, HorizontalAlignment::Left, ACCENT);
+        let per_column = ways.len().div_ceil(2).clamp(1, MENU_ROWS);
+        for (i, (rest, action)) in ways.iter().take(2 * MENU_ROWS).enumerate() {
+            let (x, y) = (8 + (i / per_column) as i32 * 116, 50 + (i % per_column) as i32 * 16);
+            let (rest, ink) = if rest.is_empty() { ("stop".to_string(), DIM) } else { (rest.to_uppercase(), ACCENT) };
+            let width = f.text::<fonts::u8g2_font_helvB10_tr>(&rest, x, y, HorizontalAlignment::Left, ink);
+            f.text::<fonts::u8g2_font_helvR10_tr>(&fit::<fonts::u8g2_font_helvR10_tr>(action, 104 - width), x + width + 6, y, HorizontalAlignment::Left, TEXT);
+        }
+        f.text::<fonts::u8g2_font_helvR08_tr>("swipe on, or stop", WIDTH as i32 / 2, 133, HorizontalAlignment::Center, DIM);
     }
 
     fn gestures(&mut self, view: &View, page: usize) {

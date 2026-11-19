@@ -60,6 +60,7 @@ extension DongleStatus.Host {
 extension ProfileGesture {
     var symbol: String {
         if plain != self { return "hand.raised.fingers.spread" }
+        if chainLetters != nil { return "link" }
         return switch self {
         case .indexTap: "hand.point.up"
         case .indexDoubleTap: "hand.tap"
@@ -88,6 +89,7 @@ extension ProfileGesture {
         case .flick: Theme.mint
         case .band: Theme.violet
         case .palm: Theme.warn
+        case .chain: Theme.violet
         }
     }
 }

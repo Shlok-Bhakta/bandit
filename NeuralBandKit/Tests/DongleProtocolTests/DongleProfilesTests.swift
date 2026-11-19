@@ -400,6 +400,26 @@ enum ProfileVectors {
         }
         for name in ["band.unknown", "band.ring.click", "band.thumb.click.extra", "flick.diagonal"] { #expect(ProfileGesture(rawValue: name) == nil) }
     }
+    @Test func chainsAreSwipeLetters() throws {
+        let uul = try #require(ProfileGesture(rawValue: "chain.uul"))
+        #expect(uul.chainLetters == "uul" && uul.group == .chain && uul.title == "Chain ↑↑←" && uul.requiresNewFirmware)
+        #expect(ProfileGesture.chain("rdlur")?.rawValue == "chain.rdlur")
+        for name in ["chain.u", "chain.uuuuuu", "chain.", "chain.uxl", "chain.UU", "palmUp.chain.uu"] { #expect(ProfileGesture(rawValue: name) == nil, "\(name)") }
+        // Not in the catalog (there are 1,360), but kept, in order, when a set is written.
+        #expect(!ProfileGesture.allCases.contains(uul))
+        let data = try #require(try ProfileVectors.files("valid").first { $0.name == "chains.json" }?.data)
+        let set = try GestureProfileSet.decode(data)
+        #expect(ProfileGesture.bound(in: set.profiles[0].gestures.keys).map(\.rawValue) == ["swipe.up", "chain.udlru", "chain.ur", "chain.uu", "chain.uul"])
+        let again = try GestureProfileSet.decode(set.minifiedData)
+        #expect(again.profiles[0].gestures == set.profiles[0].gestures && again.everywhere == set.everywhere)
+        #expect(set.action(uul, in: set.profiles[0], for: .mac) == "key:cmd+w")
+        #expect(set.action(try #require(ProfileGesture.chain("dd")), in: set.profiles[0], for: .phone) == "profile:back")
+        var held = GestureProfileSet(profiles: [GestureProfile(id: "a", name: "A")])
+        held.profiles[0][uul] = .action("mouse:point")
+        #expect(held.validate()?.path == "profiles[0].gestures.chain.uul")
+        let bad = #"{"format":"bandit-profiles","version":1,"profiles":[{"id":"a","name":"A","gestures":{"chain.ux":"key:a"}}]}"#
+        #expect(ProfileFormat.validate(Data(bad.utf8)) == ProfileError("profiles[0].gestures.chain.ux", "a chain is 2–5 thumb swipes, each u, d, l or r (up, down, left, right), like chain.uul"))
+    }
     @Test func patternsFollowTheFirmwareGrammar() throws {
         let pattern = try ProfileFormat.parsePattern("250 _200 250*90")
         #expect(pattern.duration == 700)
