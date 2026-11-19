@@ -877,6 +877,9 @@ impl<'d> Ui<'d> {
     }
 
     fn view(&mut self, uptime: Duration) -> View {
+        // Taken once: the guard lives to the end of the statement, so a second lock in the same
+        // `View { .. }` deadlocks the screen (0.22.8).
+        let chain = CHAIN.lock().unwrap().clone();
         let band = control::band();
         let state = if control::paused() { "paused" } else { band.state };
         let active = self.remote.active_profile();
@@ -915,9 +918,9 @@ impl<'d> Ui<'d> {
                 .filter(|(_, at)| control::uptime() - at < 1.0).map(|(roll, _)| roll.round() as i32)).flatten(),
             menu: MENU_OPEN.load(Ordering::Relaxed).then(|| crate::profiles::current().menu.iter()
                 .map(|(letter, action)| (letter.to_ascii_uppercase(), action_name(action))).collect()),
-            chain: CHAIN.lock().unwrap().clone(),
+            pad: (self.screen == Screen::Home && !MENU_OPEN.load(Ordering::Relaxed) && chain.is_none() && update.is_none()).then(pad::shown).flatten(),
+            chain,
             tick: if animating { (uptime.as_millis() / 500) as u32 } else { 0 },
-            pad: (self.screen == Screen::Home && !MENU_OPEN.load(Ordering::Relaxed) && CHAIN.lock().unwrap().is_none() && update.is_none()).then(pad::shown).flatten(),
         }
     }
 
