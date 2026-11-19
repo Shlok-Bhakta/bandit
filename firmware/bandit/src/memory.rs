@@ -89,3 +89,28 @@ pub fn spawn_with<T: Send + 'static, F: FnOnce() -> T + Send + 'static>(name: &'
     let _ = ThreadSpawnConfiguration::default().set();
     spawned
 }
+
+/// Runs `f` on a thread of its own with `stack` bytes and waits for it: for deep work the calling
+/// task shouldn't keep stack for all the time (swipe decoding's ~10 KB on the band's task). None
+/// if the thread couldn't be made (no block that big free) or `f` panicked.
+pub fn run_on<T: Send, F: FnOnce() -> T + Send>(name: &'static std::ffi::CStr, stack: usize, priority: Option<u8>, f: F) -> Option<T> {
+    use esp_idf_svc::hal::task::thread::ThreadSpawnConfiguration;
+    std::thread::scope(|scope| {
+        let default = ThreadSpawnConfiguration::default();
+        let priority = priority.unwrap_or(default.priority);
+        let _ = ThreadSpawnConfiguration { name: Some(name), stack_size: stack, priority, ..default }.set();
+        let spawned = std::thread::Builder::new().stack_size(stack).spawn_scoped(scope, f);
+        let _ = ThreadSpawnConfiguration::default().set();
+        spawned.ok()?.join().ok()
+    })
+}
+
+/// This task's stack left below the caller, in bytes: how deep the task runs here.
+pub fn stack_left() -> usize {
+    let here = 0u8;
+    let start = unsafe { sys::pxTaskGetStackStart(std::ptr::null_mut()) } as usize;
+    (std::ptr::addr_of!(here) as usize).saturating_sub(start)
+}
+
+/// Each heap region's free bytes and largest block, on the console (`memory regions`).
+pub fn print_regions() { unsafe { sys::heap_caps_print_heap_info(sys::MALLOC_CAP_8BIT) } }

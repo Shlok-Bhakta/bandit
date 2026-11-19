@@ -924,6 +924,21 @@ impl Remote {
 
     /// The band's battery reading, shown by every host as this device's battery. It isn't a
     /// gesture, so all subscribed hosts get it. Saved so a reboot doesn't show a made-up level.
+    /// PROBE: the heap before and after `n` NVS writes, then `n` battery notifications.
+    pub fn memtest(&self, n: u32) {
+        let before = crate::memory::free();
+        for i in 0..n { let _ = self.0.nvs.lock().unwrap().set_u8("memtest", (i % 2) as u8); }
+        let _ = self.0.nvs.lock().unwrap().remove("memtest");
+        let nvs = crate::memory::free();
+        for i in 0..n {
+            self.0.battery.lock().set_value(&[50 + (i % 2) as u8]).notify();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let notify = crate::memory::free();
+        info!("PROBE: memtest {n}: NVS writes {} B, notifications {} B", before as isize - nvs as isize, nvs as isize - notify as isize);
+    }
+
     pub fn set_battery(&self, level: u8) {
         let level = level.min(100);
         let mut battery = self.0.battery.lock();

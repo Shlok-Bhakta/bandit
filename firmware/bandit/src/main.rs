@@ -141,9 +141,12 @@ fn self_test() -> anyhow::Result<()> {
 /// motion (it doesn't while charging): a simulated band's gyro and orientation packets through
 /// `BandSession::feed_into`, alone and with a `Controller`, timing only the dongle's side.
 pub fn spawn_bench(remote: Remote) {
-    let spawned = memory::spawn_with(c"bench", 12 * 1024, Some(1), move || match bench(&remote) {
-        Ok(report) => info!("BENCH: {report}"),
-        Err(error) => warn!("BENCH failed: {error}"),
+    let spawned = memory::spawn_with(c"bench", 12 * 1024, Some(1), move || {
+        match bench(&remote) {
+            Ok(report) => info!("BENCH: {report}"),
+            Err(error) => warn!("BENCH failed: {error}"),
+        }
+        info!("BENCH: swipes: {}", swipe_bench());
     });
     if let Err(error) = spawned { warn!("Couldn't start the bench: {error}"); }
 }
@@ -185,6 +188,40 @@ fn bench(remote: &Remote) -> anyhow::Result<String> {
     let half = packets / 2;
     Ok(format!("{packets} packets, {events} events: {} us a packet through the controller, {} us band-core alone",
                (through / half).as_micros(), (alone / half).as_micros()))
+}
+
+/// Swipe decoding's time on this chip: each word's keys joined by a slightly wobbly stroke (100 Hz,
+/// 12 samples a key), decoded blind (shape only) the way a swipe is, on the decoder's own thread.
+fn swipe_bench() -> String {
+    const WORDS: [&str; 6] = ["the", "hello", "because", "keyboard", "something", "people"];
+    let mut parts = Vec::new();
+    let (mut total, mut first, mut least_stack) = (Duration::ZERO, 0, usize::MAX);
+    for word in WORDS {
+        let mut keys = [[0f32; 2]; 24];
+        let n = swipe::ideal_path(word, &mut keys);
+        let mut trace = Vec::new();
+        for pair in keys[..n].windows(2) {
+            for i in 0..12 {
+                let t = i as f32 / 12.0;
+                let wobble = 0.08 * (trace.len() as f32 * 0.7).sin();
+                trace.push([pair[0][0] + (pair[1][0] - pair[0][0]) * t + wobble, pair[0][1] + (pair[1][1] - pair[0][1]) * t - wobble]);
+            }
+        }
+        trace.push(keys[n - 1]);
+        let started = Instant::now();
+        let decoded = memory::run_on(c"decode", 16 * 1024, Some(1), || {
+            let mut guesses = [None; 5];
+            swipe::Decoder::new(swipe::LEXICON).decode(&trace, &mut guesses);
+            (guesses[0].map(|guess: swipe::Candidate<'static>| guess.word), memory::own_stack_unused())
+        });
+        let took = started.elapsed();
+        total += took;
+        let Some((guess, unused)) = decoded else { parts.push(format!("{word}: couldn't run")); continue };
+        least_stack = least_stack.min(unused as usize);
+        if guess == Some(word) { first += 1; }
+        parts.push(format!("{word} {} ms{}", took.as_millis(), if guess == Some(word) { String::new() } else { format!(" (got {guess:?})") }));
+    }
+    format!("{} of {} first, {} ms in all ({}); the decoder's thread had {least_stack} B of its stack unused", first, WORDS.len(), total.as_millis(), parts.join(", "))
 }
 
 fn load_owner(nvs: &EspNvs<NvsDefault>) -> Option<EnrollmentIdentity> {
@@ -504,6 +541,7 @@ async fn run_band(client: &mut esp32_nimble::BLEClient, identity: &EnrollmentIde
     // Made now (its key pair takes a while), not once the band is waiting for it.
     // Wrist motion is off until a pinch hold needs it (the controller turns it on).
     let mut session = BandSession::new(Some(identity.clone()), None, false).with_scheme_guess(guess).without_motion();
+    info!("PROBE: keygen: {} B of stack left here, {} B never used", memory::stack_left(), memory::own_stack_unused());
     control::set_band_state("searching");
     let Some(address) = find_band(saved).await else { anyhow::bail!("stopped looking for the band (released, or forgetting its pairing)") };
     let mut timeline = Timeline::new();
@@ -579,8 +617,11 @@ async fn stream_session(channel: &coc::Channel, identity: &EnrollmentIdentity, r
     let now = || started.elapsed().as_secs_f64();
     let mut controller = Controller::new(remote);
     let request = Instant::now();
+    info!("PROBE: session: {} B of stack left here, {} B never used, controller {} B, session {} B", memory::stack_left(), memory::own_stack_unused(),
+          std::mem::size_of::<Controller>(), std::mem::size_of::<BandSession>());
     channel.send(&session.request()?)?;
     timeline.core += request.elapsed();
+    info!("PROBE: request: {} B never used", memory::own_stack_unused());
     info!("Sent RequestEncryption; running band-core as owner {}", fingerprint(identity));
 
     let mut next_battery = 0.0;
@@ -623,7 +664,10 @@ async fn stream_session(channel: &coc::Channel, identity: &EnrollmentIdentity, r
                 controller.battery_detail = session.battery_detail();
                 controller.event(event, now(), session.hand());
             }
-            if !outcome.live { timeline.core += feeding.elapsed(); }
+            if !outcome.live {
+                timeline.core += feeding.elapsed();
+                info!("PROBE: fed {} B in {} ms: {} B never used", sdu.len(), feeding.elapsed().as_millis(), memory::own_stack_unused());
+            }
             outgoing.extend(bytes);
             if events > burst.0 { burst = (events, sdu.len()); }
         }
@@ -631,6 +675,7 @@ async fn stream_session(channel: &coc::Channel, identity: &EnrollmentIdentity, r
             outcome.live = true;
             timeline.mark("handshake");
             info!("CONNECTED: {}", timeline.report());
+            info!("PROBE: live: {} B of stack left here, {} B never used", memory::stack_left(), memory::own_stack_unused());
             update_link(conn_handle, LOW_POWER_LINK);
             last_link_check = now();
         }
@@ -756,7 +801,9 @@ fn main() -> anyhow::Result<()> {
         // worked is kept in NVS, and one that authenticates nothing moves on to the next.
         let guess = nvs.get_u8("guess").ok().flatten().unwrap_or(0) as usize;
         let mut outcome = Outcome::default();
-        let result = block_on(run_band(&mut client, &identity, &remote, &nvs, band_address, guess, &mut outcome));
+        let band = run_band(&mut client, &identity, &remote, &nvs, band_address, guess, &mut outcome);
+        info!("PROBE: main: {} B of stack left here, {} B never used, the band's future {} B", memory::stack_left(), memory::own_stack_unused(), std::mem::size_of_val(&band));
+        let result = block_on(band);
         if let Some(band) = outcome.band.filter(|band| Some(*band) != band_address) {
             save_band(&nvs, band);
             band_address = Some(band);
