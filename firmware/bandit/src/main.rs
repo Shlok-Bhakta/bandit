@@ -191,12 +191,14 @@ fn bench(remote: &Remote) -> anyhow::Result<String> {
 }
 
 /// Swipe decoding's time on this chip: each word's keys joined by a slightly wobbly stroke (100 Hz,
-/// 12 samples a key), decoded blind (shape only) the way a swipe is, on the decoder's own thread.
+/// 12 samples a key), decoded the way a swipe is, on the decoder's own thread: blind (shape only),
+/// then the last two glanced (the keyboard on screen).
 fn swipe_bench() -> String {
-    const WORDS: [&str; 6] = ["the", "hello", "because", "keyboard", "something", "people"];
+    const WORDS: [&str; 8] = ["the", "hello", "because", "keyboard", "something", "people", "keyboard", "something"];
     let mut parts = Vec::new();
     let (mut total, mut first, mut least_stack) = (Duration::ZERO, 0, usize::MAX);
-    for word in WORDS {
+    for (index, word) in WORDS.into_iter().enumerate() {
+        let glanced = index >= 6;
         let mut keys = [[0f32; 2]; 24];
         let n = swipe::ideal_path(word, &mut keys);
         let mut trace = Vec::new();
@@ -209,9 +211,10 @@ fn swipe_bench() -> String {
         }
         trace.push(keys[n - 1]);
         let started = Instant::now();
-        let decoded = memory::run_on(c"decode", 16 * 1024, Some(1), || {
+        let decoded = memory::run_on(c"decode", controller::SWIPE_STACK, Some(1), || {
             let mut guesses = [None; 5];
-            swipe::Decoder::new(swipe::LEXICON).decode(&trace, &mut guesses);
+            let decoder = if glanced { swipe::Decoder::glanced(controller::LEXICON) } else { swipe::Decoder::new(controller::LEXICON) };
+            decoder.decode(&trace, &mut guesses);
             (guesses[0].map(|guess: swipe::Candidate<'static>| guess.word), memory::own_stack_unused())
         });
         let took = started.elapsed();
@@ -219,7 +222,8 @@ fn swipe_bench() -> String {
         let Some((guess, unused)) = decoded else { parts.push(format!("{word}: couldn't run")); continue };
         least_stack = least_stack.min(unused as usize);
         if guess == Some(word) { first += 1; }
-        parts.push(format!("{word} {} ms{}", took.as_millis(), if guess == Some(word) { String::new() } else { format!(" (got {guess:?})") }));
+        parts.push(format!("{word}{} {} ms{}", if glanced { " glanced" } else { "" }, took.as_millis(),
+                           if guess == Some(word) { String::new() } else { format!(" (got {guess:?})") }));
     }
     format!("{} of {} first, {} ms in all ({}); the decoder's thread had {least_stack} B of its stack unused", first, WORDS.len(), total.as_millis(), parts.join(", "))
 }

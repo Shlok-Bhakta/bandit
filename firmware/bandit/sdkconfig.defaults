@@ -1,4 +1,6 @@
-CONFIG_ESP_MAIN_TASK_STACK_SIZE=28672
+# The band's session runs on the main task: its handshake took it to 18.5 KB (0.23.1's probe).
+# Swipe decoding (~10.6 KB more) runs on a thread of its own, made for each word.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=20480
 CONFIG_PTHREAD_TASK_STACK_SIZE_DEFAULT=8192
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 CONFIG_LOG_DEFAULT_LEVEL_INFO=y
