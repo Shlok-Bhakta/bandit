@@ -2,11 +2,14 @@
 and flow control (a window beyond the last ACK, rewinding on RESEND). Tests the whole update path
 (signature, flash write, slot switch, probation) over USB.
 
-    serial_ota.py PORT PACKAGE ok|tamper WATCH_SECONDS
+    serial_ota.py PORT PACKAGE ok|tamper|twice WATCH_SECONDS
 
-`tamper` flips a signature bit: the dongle must refuse it before writing anything.
+`tamper` flips a signature bit: the dongle must refuse it before writing anything. `twice` sends
+the package again from the new image while it is still on probation (the port stays open, so
+nothing resets it in between): an image whose own update path crashes rolls back instead of
+staying on a dongle that can't be updated (0.23.4).
 """
-import base64, re, struct, sys, time
+import base64, hashlib, re, struct, sys, time
 import serial
 device, path, mode, watch = sys.argv[1], sys.argv[2], sys.argv[3], float(sys.argv[4])
 package = bytearray(open(path, "rb").read())
@@ -27,30 +30,40 @@ def replies():
 def drain(seconds):
     end = time.time() + seconds
     while time.time() < end: replies(); time.sleep(0.02)
-drain(12)
-import hashlib
 send = lambda payload: port.write(b"OTA " + base64.b64encode(payload) + b" " + hashlib.sha256(payload).hexdigest()[:8].encode() + b"\n")
-# The dongle ACKs every 4 KB, so the window must be larger (the app uses 8 KB).
-started, chunk, window = time.time(), 240, 6144
-send(b"\x01" + struct.pack("<I", len(package)))
-acked, offset, done, last_progress = 0, 0, None, time.time()
-give_up = time.time() + 300
-while done is None and time.time() < give_up:
-    for code, arg in replies():
-        if code == "81": acked = max(acked, int(arg)); last_progress = time.time()
-        elif code == "82": offset = acked = int(arg); print("RESEND from", arg)
-        elif code in ("83", "84"): done = (code, arg)
-    if offset < len(package) and offset - acked < window:
-        send(b"\x02" + struct.pack("<I", offset) + bytes(package[offset:offset + chunk]))
-        offset += chunk
-        time.sleep(0.002)
-    else:
-        time.sleep(0.01)
-        if time.time() - last_progress > 5 and offset > acked:
-            offset = acked; print("timeout: resend from", acked); last_progress = time.time() - 1
-print(f"result {done} after {time.time() - started:.1f} s")
+def update():
+    # The dongle ACKs every 4 KB, so the window must be larger (the app uses 8 KB).
+    started, chunk, window = time.time(), 240, 6144
+    send(b"\x01" + struct.pack("<I", len(package)))
+    acked, offset, done, last_progress = 0, 0, None, time.time()
+    give_up = time.time() + (90 if mode == "twice" else 300)
+    while done is None and time.time() < give_up:
+        for code, arg in replies():
+            if code == "81": acked = max(acked, int(arg)); last_progress = time.time()
+            elif code == "82": offset = acked = int(arg); print("RESEND from", arg)
+            elif code in ("83", "84"): done = (code, arg)
+        if offset < len(package) and offset - acked < window:
+            send(b"\x02" + struct.pack("<I", offset) + bytes(package[offset:offset + chunk]))
+            offset += chunk
+            time.sleep(0.002)
+        else:
+            time.sleep(0.01)
+            if time.time() - last_progress > 5 and offset > acked:
+                offset = acked; print("timeout: resend from", acked); last_progress = time.time() - 1
+    print(f"result {done} after {time.time() - started:.1f} s", flush=True)
+    return done
+drain(12)
+done = update()
+if mode == "twice" and done and done[0] == "83":
+    # The new image's boot (on probation), and the band's session started, then the same again.
+    mark = len(log)
+    end = time.time() + 20
+    while time.time() < end and b"on probation" not in log[mark:]: replies(); time.sleep(0.05)
+    drain(8)
+    print("again, from the new image:", "on probation" if b"on probation" in log[mark:] else "(no probation line seen)", flush=True)
+    update()
 drain(watch)
 text = re.sub(r"\x1b\[[0-9;]*m", "", log.decode(errors="replace"))
 open("target/serial-ota.log", "w").write(text)
-keep = ("UPDATE:", "UPDATE FAILED", "bandit v", "rst:", "Loaded app", "RESULT", "abort", "failed")
+keep = ("UPDATE:", "UPDATE FAILED", "bandit v", "rst:", "Loaded app", "RESULT", "abort", "failed", "Guru")
 print("\n".join(l for l in text.splitlines() if any(k in l for k in keep)))

@@ -25,7 +25,9 @@ const UPDATE_KEY: [u8; 65] = [
 const MAGIC: &[u8; 8] = b"NPDFW\x01\x00\x00";
 const HEADER_LEN: usize = 256;
 const ACK_EVERY: u32 = 4096;
-const PROBATION: Duration = Duration::from_secs(60);
+/// Long enough to send the image itself on again from the new one before it confirms (an update
+/// path that crashes then rolls back, not leaves a dongle that can't be updated: 0.23.4).
+const PROBATION: Duration = Duration::from_secs(120);
 const IDLE_ABORT: Duration = Duration::from_secs(30);
 
 const READY: u8 = 0x80;
