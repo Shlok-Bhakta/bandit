@@ -178,3 +178,16 @@ pub fn guard_check(place: &str) {
 }
 
 pub fn stack_start() -> usize { unsafe { sys::pxTaskGetStackStart(std::ptr::null_mut()) as usize } }
+
+/// DIAG: a store watchpoint (0) on 16 bytes at `addr`, on both cores: whoever writes there stops.
+pub fn watch(addr: usize) {
+    unsafe extern "C" fn set(arg: *mut std::ffi::c_void) {
+        unsafe { sys::esp_cpu_set_watchpoint(0, arg as *const _, 16, sys::esp_cpu_watchpoint_trigger_t_ESP_CPU_WATCHPOINT_STORE) };
+    }
+    for cpu in 0..2 { unsafe { sys::esp_ipc_call_blocking(cpu, Some(set), (addr & !15) as *mut _) }; }
+}
+
+pub fn unwatch() {
+    unsafe extern "C" fn clear(_: *mut std::ffi::c_void) { unsafe { sys::esp_cpu_clear_watchpoint(0) }; }
+    for cpu in 0..2 { unsafe { sys::esp_ipc_call_blocking(cpu, Some(clear), std::ptr::null_mut()) }; }
+}

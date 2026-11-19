@@ -44,7 +44,9 @@ pub fn serial_update(line: &str) {
     let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(encoded) else { return };
     let digest = sha2::Sha256::digest(&bytes);
     let expected: String = digest[..4].iter().map(|b| format!("{b:02x}")).collect();
+    crate::memory::watch(&expected as *const String as usize);
     if check == expected { updater.write_blocking(&bytes) }
+    crate::memory::unwatch();
 }
 pub fn paused() -> bool { PAUSED.load(Ordering::SeqCst) }
 
