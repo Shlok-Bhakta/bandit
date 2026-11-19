@@ -49,7 +49,7 @@ def main():
     reboot = "reboot" in sys.argv[3:]
     verbose = "verbose" in sys.argv[3:]
     port = serial.Serial()
-    port.port, port.baudrate, port.timeout = port_name, 115200, 0.1
+    port.port, port.baudrate, port.timeout = port_name, 921600, 0.1
     port.dtr = port.rts = False
     port.open()
     totals, connects, hosts = [], [], []

@@ -12,7 +12,7 @@ import time
 import serial
 
 port = serial.Serial()
-port.port, port.baudrate, port.timeout = sys.argv[1], 115200, 0.1
+port.port, port.baudrate, port.timeout = sys.argv[1], 921600, 0.1
 port.dtr = False
 port.rts = False
 port.open()

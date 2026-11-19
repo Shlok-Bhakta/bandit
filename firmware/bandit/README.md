@@ -440,6 +440,22 @@ ssh -t kiwi sudo sh bandit/setup-access.sh   # lets you open the port; ModemMana
 
 `make release` doesn't need the dongle at all: the phone app installs it over the air.
 
+### The back header's serial port (v0.24.2)
+
+A 3.3 V USB-serial adapter (a CP2102) on the 14-pin EXT header gets the same log lines as the
+USB port and takes the same commands, so the USB-C port can be busy, unplugged or wedged.
+Three wires: the adapter's **GND** to GND, its **TXD** to **G13** (the dongle's receive), its
+**RXD** to **G15** (the dongle's send); its 3V3 and 5V pins stay empty. 921600 baud, 8N1 (the
+tools use it; the USB port ignores the rate). Only the firmware's own log lines come out there,
+not the bootloader's or ESP-IDF's C logs. Point any tool at it with `REMOTE_PORT`:
+
+```sh
+make profiles-get REMOTE_PORT=/dev/serial/by-id/usb-Silicon_Labs_CP2102_USB_to_UART_Bridge_Controller_0001-if00-port0
+```
+
+An update over it takes about 40 s (`make ota-test REMOTE_PORT=…`). A full reflash (`make
+flash`) still needs the USB-C port.
+
 ### Building on another machine
 
 The build is mostly disk-bound (ESP-IDF is thousands of small files), so it can run on a Linux box

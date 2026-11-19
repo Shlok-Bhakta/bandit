@@ -20,7 +20,7 @@ BOOT_WAIT = 4.0
 
 def open_port(name):
     port = serial.Serial()
-    port.port, port.baudrate, port.timeout = name, 115200, 0.1
+    port.port, port.baudrate, port.timeout = name, 921600, 0.1
     port.dtr = False
     port.rts = False
     port.open()

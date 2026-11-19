@@ -12,7 +12,7 @@ device, path, mode, watch = sys.argv[1], sys.argv[2], sys.argv[3], float(sys.arg
 package = bytearray(open(path, "rb").read())
 if mode == "tamper": package[100] ^= 1
 port = serial.Serial()
-port.port, port.baudrate, port.timeout, port.write_timeout = device, 115200, 0, 5
+port.port, port.baudrate, port.timeout, port.write_timeout = device, 921600, 0, 5
 port.dtr = False; port.rts = False
 port.open()
 log, seen = b"", 0

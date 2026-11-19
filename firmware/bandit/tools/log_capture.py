@@ -40,7 +40,7 @@ lost = False  # logged once per outage, not on every retry while the dongle is u
 while True:
     try:
         port = serial.Serial()
-        port.port, port.baudrate, port.timeout = PORT, 115200, 1
+        port.port, port.baudrate, port.timeout = PORT, 921600, 1
         port.dtr = False
         port.rts = False
         port.open()

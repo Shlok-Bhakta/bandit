@@ -331,12 +331,12 @@ static TEE: Tee = Tee;
 
 // ---- the EXT header's serial port ----
 
-/// A USB-serial adapter on the back header (G15 out, G13 in, 115200 8N1): the same log lines as
+/// A USB-serial adapter on the back header (G15 out, G13 in, 921600 8N1): the same log lines as
 /// the USB port, and the same commands, for when the USB-C port is busy or wedged.
 static UART: std::sync::OnceLock<esp_idf_svc::hal::uart::UartDriver<'static>> = std::sync::OnceLock::new();
 /// Lines that didn't fit the port's buffer (nothing waits for an adapter that may not be there).
 static UART_DROPPED: AtomicU32 = AtomicU32::new(0);
-const UART_BAUD: u32 = 115_200;
+const UART_BAUD: u32 = 921_600;
 const UART_TX_BUFFER: usize = 2048;
 
 pub fn init_uart() {

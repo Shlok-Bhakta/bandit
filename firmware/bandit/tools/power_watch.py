@@ -93,7 +93,7 @@ def main():
     command_offset = os.path.getsize(commands)
 
     port = serial.Serial()
-    port.port, port.baudrate, port.timeout = port_name, 115200, 0.2
+    port.port, port.baudrate, port.timeout = port_name, 921600, 0.2
     port.dtr = False
     port.rts = False
     port.open()
