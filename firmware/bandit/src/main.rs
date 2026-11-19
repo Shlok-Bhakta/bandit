@@ -241,6 +241,7 @@ fn load_owner(nvs: &EspNvs<NvsDefault>) -> Option<EnrollmentIdentity> {
 
 /// Reads serial lines; `OWNER <base64 key or air-gestures JSON owner_key>` provisions the key.
 fn spawn_serial_reader(partition: EspDefaultNvsPartition, remote: Remote) {
+    if let Some(uart) = control::uart() { spawn_uart_reader(uart, partition.clone(), remote.clone()); }
     unsafe {
         let mut config = esp_idf_svc::sys::usb_serial_jtag_driver_config_t { tx_buffer_size: 1024, rx_buffer_size: 4096 };
         esp_idf_svc::sys::usb_serial_jtag_driver_install(&mut config);
@@ -259,6 +260,32 @@ fn spawn_serial_reader(partition: EspDefaultNvsPartition, remote: Remote) {
             }
         })
         .expect("serial reader thread");
+}
+
+/// The same commands from the EXT header's serial port (`control::init_uart`).
+fn spawn_uart_reader(uart: &'static esp_idf_svc::hal::uart::UartDriver<'static>, partition: EspDefaultNvsPartition, remote: Remote) {
+    let spawned = memory::spawn(c"uart", 6144, move || {
+        let mut nvs = match EspNvs::new(partition, "np", true) {
+            Ok(nvs) => nvs,
+            Err(error) => { error!("uart: NVS unavailable: {error}"); return; }
+        };
+        let (mut line, mut buffer) = (Vec::new(), [0u8; 128]);
+        loop {
+            let n = uart.read(&mut buffer, esp_idf_svc::hal::delay::BLOCK).unwrap_or(0);
+            for &byte in &buffer[..n] {
+                match byte {
+                    b'\n' => {
+                        if let Ok(text) = std::str::from_utf8(&line) { handle_serial(text.trim(), &mut nvs, &remote); }
+                        line.clear();
+                    }
+                    // A line longer than any command is noise on an unwired pin: dropped.
+                    _ if line.len() >= 2048 => line.clear(),
+                    _ => line.push(byte),
+                }
+            }
+        }
+    });
+    if let Err(error) = spawned { error!("uart reader thread: {error}"); }
 }
 
 /// `UNPAIR` over serial: forget the Bluetooth pairing with the band (it re-pairs in pairing mode).
@@ -750,6 +777,7 @@ async fn stream_session(channel: &coc::Channel, identity: &EnrollmentIdentity, r
 fn main() -> anyhow::Result<()> {
     esp_idf_svc::sys::link_patches();
     control::init_logging();
+    control::init_uart();
     info!("bandit v{} (band-core 4b59393 vendored, own L2CAP layer): several hosts, slides, Teams, control service, OTA",
           env!("CARGO_PKG_VERSION"));
 

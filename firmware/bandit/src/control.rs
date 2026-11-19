@@ -312,6 +312,7 @@ impl log::Log for Tee {
     fn log(&self, record: &log::Record) {
         if !self.enabled(record.metadata()) { return; }
         ESP.log(record);
+        if let Some(uart) = UART.get() { uart_line(uart, record); }
         let level = match record.level() { log::Level::Error => "E", log::Level::Warn => "W", _ => "I" };
         let uptime = unsafe { esp_idf_svc::sys::esp_timer_get_time() } / 1000;
         let mut line = format!("{}.{:03} {level} {}", uptime / 1000, uptime % 1000, record.args());
@@ -327,6 +328,48 @@ impl log::Log for Tee {
 }
 
 static TEE: Tee = Tee;
+
+// ---- the EXT header's serial port ----
+
+/// A USB-serial adapter on the back header (G15 out, G13 in, 115200 8N1): the same log lines as
+/// the USB port, and the same commands, for when the USB-C port is busy or wedged.
+static UART: std::sync::OnceLock<esp_idf_svc::hal::uart::UartDriver<'static>> = std::sync::OnceLock::new();
+/// Lines that didn't fit the port's buffer (nothing waits for an adapter that may not be there).
+static UART_DROPPED: AtomicU32 = AtomicU32::new(0);
+const UART_BAUD: u32 = 115_200;
+const UART_TX_BUFFER: usize = 2048;
+
+pub fn init_uart() {
+    use esp_idf_svc::hal::{gpio::{AnyIOPin, Gpio13, Gpio15}, uart::{config::Config, UartDriver, UART1}, units::Hertz};
+    let config = Config::default().baudrate(Hertz(UART_BAUD)).tx_fifo_size(UART_TX_BUFFER).rx_fifo_size(1024);
+    // SAFETY: nothing else drives UART1, G13 or G15 (the Cardputer's peripherals use other pins).
+    let driver = unsafe { UartDriver::new(UART1::steal(), Gpio15::steal(), Gpio13::steal(), None::<AnyIOPin>, None::<AnyIOPin>, &config) };
+    match driver {
+        Ok(driver) => {
+            let _ = UART.set(driver);
+            info!("UART: logs out of G15, commands into G13, {UART_BAUD} baud");
+        }
+        Err(error) => warn!("UART: not started ({error})"),
+    }
+}
+
+pub fn uart() -> Option<&'static esp_idf_svc::hal::uart::UartDriver<'static>> { UART.get() }
+
+/// One log line as ESP-IDF writes it (`I (1234) bandit::ota: …`), so the serial tools read it the
+/// same, or dropped (and counted) if the port's buffer hasn't room.
+fn uart_line(uart: &esp_idf_svc::hal::uart::UartDriver<'static>, record: &log::Record) {
+    let marker = match record.level() { log::Level::Error => "E", log::Level::Warn => "W", _ => "I" };
+    let line = format!("{marker} ({}) {}: {}\r\n", unsafe { esp_idf_svc::sys::esp_log_timestamp() }, record.target(), record.args());
+    let mut free = 0usize;
+    unsafe { esp_idf_svc::sys::uart_get_tx_buffer_free_size(uart.port(), &mut free) };
+    if free < line.len() {
+        UART_DROPPED.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    let dropped = UART_DROPPED.swap(0, Ordering::Relaxed);
+    if dropped > 0 { let _ = uart.write(format!("W ({}) bandit: UART: {dropped} lines dropped\r\n", unsafe { esp_idf_svc::sys::esp_log_timestamp() }).as_bytes()); }
+    let _ = uart.write(line.as_bytes());
+}
 
 pub fn init_logging() {
     // First thing at boot; the heap's part outside the main region (it keeps one block that much bigger).
