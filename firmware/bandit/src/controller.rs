@@ -82,8 +82,11 @@ const FLICK_RATE: f64 = 150.0;
 const FLICK_DOMINANCE: f64 = 1.8;
 /// In a profile with flicks, a pinch's first dial steps wait this long (s) before they're sent: a
 /// flick starts as a fast turn, whose first degrees made a volume step before the flick was seen
-/// (switching devices nudged the volume, which also unmutes a Mac). A flick meanwhile drops them.
-const DIAL_SETTLE: f64 = 0.25;
+/// (switching devices nudged the volume, which also unmutes a Mac). A flick meanwhile drops them;
+/// after it, the dial is the flick's this long (s): the turn's tail, which reached the new device.
+/// (0.25 s and the dial the flick's for the rest of the pinch lost whole volume turns.)
+const DIAL_SETTLE: f64 = 0.15;
+const FLICK_QUIET: f64 = 0.6;
 /// A light tick on the band for each dial step that did something, so the dial feels like a knob
 /// with detents (its shortest pulse, gently).
 const DIAL_TICK: bandit_profiles::Pulse = bandit_profiles::Pulse { at_ms: 0, ms: 20, strength: 35 };
@@ -135,9 +138,9 @@ struct Pointer {
 }
 
 /// What the pinch held now has been used for: the dial or flicks, never both (a flick's start and
-/// the hand coming back both turn the dial).
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum PinchUse { #[default] Open, Dial, Flicked }
+/// the hand coming back both turn the dial). Flicked: when (the dial is the flick's for a moment).
+#[derive(Clone, Copy, Default, PartialEq)]
+enum PinchUse { #[default] Open, Dial, Flicked(f64) }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Direction { Up, Down, Left, Right }
@@ -416,7 +419,7 @@ impl<'a> Controller<'a> {
                 let shift = if *forward { 0 } else { keys::SHIFT };
                 // ⌘Tab on a Mac; Alt+Tab elsewhere (⌘ would be sent as Ctrl there).
                 let modifier = if active.kind == Kind::Mac { keys::GUI } else { keys::ALT };
-                let in_pinch = gesture.is_flick() && (self.hold.is_some() || self.pinch_down.is_some());
+                let in_pinch = gesture.is_flick() && (self.hold.is_some() || self.pinch_down.is_some_and(|at| now - at < HOLD_LOST));
                 if in_pinch && self.switcher.is_none() && self.talking.is_none() {
                     if let Some(handle) = self.remote.hold(modifier, 0) { self.switcher = Some((handle, now)); }
                 }
@@ -534,14 +537,19 @@ impl<'a> Controller<'a> {
                 if let Some(active) = &active { self.band_events(&message, active, now); }
                 if message.finger == "index" && !message.synthetic {
                     if message.action == "press" || message.derived_action == "buttonPress" {
-                        if self.pinch_down.is_none() { self.flicks = Flicks::default(); self.pinch_use = PinchUse::Open; }
-                        self.pinch_down.get_or_insert(now);
+                        // A press long after the last (whose release was lost) starts afresh too.
+                        if self.pinch_down.is_none_or(|at| now - at >= HOLD_LOST) {
+                            self.flicks = Flicks::default();
+                            self.pinch_use = PinchUse::Open;
+                            self.pinch_down = Some(now);
+                        }
                     } else if released {
                         self.pinch_down = None;
                         self.end_switcher();
                         // A turn let go of before it settled is still a turn.
                         if let Some((steps, _)) = self.dial_pending.take() { self.dial(steps, now); }
-                        self.pinch_use = PinchUse::Open;
+                        // A flick's tail can outlast the pinch.
+                        if !matches!(self.pinch_use, PinchUse::Flicked(_)) { self.pinch_use = PinchUse::Open; }
                     }
                 }
                 if message.finger == "index" && !message.synthetic {
@@ -656,17 +664,24 @@ impl<'a> Controller<'a> {
             }
             // A pointer profile: a pinch's turn moves the pointer (`point`), not the dial.
             Event::DialTurn(_) if self.menu.is_some() || active.as_ref().is_some_and(Active::points) => {}
-            // A pinch that flicked: its turns are the flick's.
-            Event::DialTurn(_) if self.pinch_use == PinchUse::Flicked => {}
             Event::DialTurn(delta) => {
                 // kinesis: on the left wrist the gyro-derived rotation is reversed.
                 let delta = if hand == Some(Hand::Left) { -delta } else { delta };
                 let step = self.knob.turn(delta, now);
                 if step == 0 { return; }
+                // Just after a flick: the flick's turn.
+                if let PinchUse::Flicked(at) = self.pinch_use {
+                    if now - at < FLICK_QUIET {
+                        info!("DIAL: {step:+} dropped {:.0} ms after a flick", (now - at) * 1e3);
+                        return;
+                    }
+                }
                 if let Some(hold) = self.hold.as_mut() { hold.1 = true; }
                 let flicks = active.as_ref().is_some_and(|a| a.profile().flicks(a.kind.host_kind()));
                 if flicks && self.pinch_use == PinchUse::Open {
-                    self.dial_pending.get_or_insert((0, now)).0 += step;
+                    let pending = self.dial_pending.get_or_insert((0, now));
+                    pending.0 += step;
+                    info!("DIAL: {step:+} held ({:+} waiting {:.0} ms)", pending.0, (now - pending.1) * 1e3);
                 } else {
                     self.dial(step, now);
                 }
@@ -928,7 +943,7 @@ impl Controller<'_> {
     /// One gyro sample during a pinch, in a profile with flicks: a flick's direction, once per
     /// flick. Uses the air mouse's frame and its learned gyro offset (`point` learns it first).
     fn flick(&mut self, raw: [f64; 3], now: f64, enabled: bool, hand: Option<Hand>) -> Option<Direction> {
-        let pinching = self.menu.is_none() && (self.hold.is_some() && now - self.hold_seen < HOLD_LOST || self.pinch_down.is_some());
+        let pinching = self.menu.is_none() && (self.hold.is_some() && now - self.hold_seen < HOLD_LOST || self.pinch_down.is_some_and(|at| now - at < HOLD_LOST));
         let lab = control::lab_on();
         if !(enabled || lab) || !pinching {
             self.flicks.armed = false;
@@ -959,8 +974,9 @@ impl Controller<'_> {
         if flicks.last.is_some_and(|(last, at)| last.opposite() == direction && now - at < FLICK_RETURN) { return None; }
         flicks.last = Some((direction, now));
         if let Some(swing) = flicks.swing.as_mut() { swing.3 = true; }
-        self.pinch_use = PinchUse::Flicked;
-        if let Some((steps, _)) = self.dial_pending.take() { info!("dial: {} step(s) dropped: the pinch flicked", steps.abs()); }
+        self.pinch_use = PinchUse::Flicked(now);
+        let dropped = self.dial_pending.take().map_or(0, |(steps, _)| steps);
+        info!("FLICK: {} at {rate:.0}°/s; {dropped:+} dial step(s) dropped", direction.name());
         // A pinch that flicked isn't index.hold when it lets go.
         if let Some(hold) = self.hold.as_mut() { hold.1 = true; }
         Some(direction)
@@ -1031,6 +1047,7 @@ impl Controller<'_> {
         if steps == 0 { return; }
         self.pinch_use = PinchUse::Dial;
         let gesture = if steps > 0 { Gesture::DialCw } else { Gesture::DialCcw };
+        info!("DIAL: {steps:+} sent");
         let bound = self.active().is_some_and(|a| a.action(gesture).is_some());
         for _ in 0..steps.unsigned_abs() { self.gesture(gesture, now); }
         if bound { self.play(now, &[DIAL_TICK]); }
