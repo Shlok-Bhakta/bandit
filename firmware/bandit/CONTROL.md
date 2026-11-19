@@ -34,7 +34,7 @@ Compact JSON, always at most 512 bytes. With many hosts it sheds, in order: host
  "upd":{"s":"idle","got":0,"of":0,"e":""}}
 ```
 
-- `fw`: firmware version. `id`: first 8 hex digits of the running image's ELF SHA-256 (unique per build). `slot`: running partition. `verify`: true while a fresh update is still on probation (it is confirmed after ~60 s of healthy running; a crash before then rolls back).
+- `fw`: firmware version. `id`: first 8 hex digits of the running image's ELF SHA-256 (unique per build). `slot`: running partition. `verify`: true while a fresh update is still on probation (it is confirmed after ~2 minutes of healthy running; a crash before then rolls back).
 - `band.s`: `live`, `connecting`, `searching`, `paused` (released for the phone app), `no-owner`. `bat`/`chg`/`hand` may be null.
 - `mode`: the active host's profile id (0.11+; before, one of `media`, `slides`, `write`, `copilot` for every computer). Profiles: [PROFILES.md](../bandit-profiles/PROFILES.md).
 - `ph` (0.11+): the profile set: `builtin`, or the first 8 hex digits of the stored file's SHA-256. `pe`: why the last upload was refused (only after one was).
@@ -100,6 +100,10 @@ App → dongle (Update characteristic):
 - `01 <total u32>`: BEGIN, write **with** response. `total` = package length.
 - `02 <offset u32> <bytes>`: DATA, write **without** response, `offset` into the package. Chunk size = `maximumWriteValueLength(for: .withoutResponse) - 5`.
 - `03`: ABORT.
+- `04 <total u32>`: a rehearsal's BEGIN (serial tests): the same transfer and checks, written to
+  the spare slot past the image there, and DONE without installing anything. It works on an
+  image still on probation (a real update doesn't), so a new image's update path is tried
+  before it confirms itself (`make ota-probe-test`).
 
 Dongle → app (notifications):
 - `80`: READY (send data from offset 0).
