@@ -276,6 +276,8 @@ pub struct Controller<'a> {
     last_writing_request: f64,
     /// A `hold:` chord (push-to-talk): the host holding it, since when.
     talking: Option<(u16, f64)>,
+    /// A `latch:` chord, down until its gesture runs again: the host holding it, since when.
+    latched: Option<(u16, f64)>,
     /// Apple's voice key held on a phone (Siri while it's down): the host, since when, and whether
     /// the finger has let go (the key goes up once it's been down `VOICE_MIN`).
     voice: Option<(u16, f64, bool)>,
@@ -342,7 +344,7 @@ impl<'a> Controller<'a> {
         remote.take_switched();
         Self {
             remote, router: GestureRouter::default(), knob: VolumeKnob::new(), haptics: Default::default(), alerts_until: f64::NEG_INFINITY, next_ring: f64::NEG_INFINITY,
-            gestures: 0, orientations: 0, swipe: None, swiped_trace: None, swiped: None, kept: None, habits: swipe::Habits::default(), up_at: f64::NEG_INFINITY, facing: band_core::controls::palm::Palm::Down, motion_field: 0, battery_detail: None, motion: 0, hold: None, last_writing_request: f64::NEG_INFINITY, talking: None, voice: None, taps: Taps::default(), taps_for: remote.generation(),
+            gestures: 0, orientations: 0, swipe: None, swiped_trace: None, swiped: None, kept: None, habits: swipe::Habits::default(), up_at: f64::NEG_INFINITY, facing: band_core::controls::palm::Palm::Down, motion_field: 0, battery_detail: None, motion: 0, hold: None, last_writing_request: f64::NEG_INFINITY, talking: None, latched: None, voice: None, taps: Taps::default(), taps_for: remote.generation(),
             chains: Chains::default(), chains_for: remote.generation(), chain_last: f64::NEG_INFINITY,
             menu: None, menu_closed: f64::NEG_INFINITY, quiet_off: false,
             hold_seen: f64::NEG_INFINITY, pointer: Pointer::default(), up: None,
@@ -439,6 +441,21 @@ impl<'a> Controller<'a> {
             Do::Key(chord) => self.remote.send(Action::Key { modifiers: chord.modifiers, usage: chord.usage }),
             // Only `middle.hold` holds (`event`); elsewhere the check refused it.
             Do::Hold(chord) => self.remote.send(Action::Key { modifiers: chord.modifiers, usage: chord.usage }),
+            Do::Latch(chord) => match self.latched.take() {
+                Some((handle, since)) => {
+                    info!("{}: latch let go after {:.0} s", gesture.name(), now - since);
+                    self.remote.release(handle);
+                }
+                // One held chord at a time: push-to-talk has the keyboard's held slot.
+                None if self.talking.is_some() => { self.buzz_long(now); return false; }
+                None => match self.remote.hold(chord.modifiers, chord.usage) {
+                    Some(handle) => {
+                        info!("{}: latched {chord:?} down until it runs again", gesture.name());
+                        self.latched = Some((handle, now));
+                    }
+                    None => { self.buzz_long(now); return false; }
+                },
+            },
             Do::Type(text) => self.remote.type_text(text),
             Do::Click(button) => self.remote.click(match button { Button::Left => buttons::LEFT, Button::Right => buttons::RIGHT, Button::Middle => buttons::MIDDLE, Button::Extra(n) => 1 << ((*n).clamp(4, 8) - 1) }),
             Do::Scroll(steps) => { self.remote.mouse(0, 0, 0, *steps); }
@@ -482,7 +499,7 @@ impl<'a> Controller<'a> {
                 // ⌘Tab on a Mac; Alt+Tab elsewhere (⌘ would be sent as Ctrl there).
                 let modifier = if active.kind == Kind::Mac { keys::GUI } else { keys::ALT };
                 let in_pinch = gesture.is_flick() && (self.hold.is_some() || self.pinch_down.is_some_and(|at| now - at < HOLD_LOST));
-                if in_pinch && self.switcher.is_none() && self.talking.is_none() {
+                if in_pinch && self.switcher.is_none() && self.talking.is_none() && self.latched.is_none() {
                     if let Some(handle) = self.remote.hold(modifier, 0) { self.switcher = Some((handle, now)); }
                 }
                 if self.switcher.is_some() {
@@ -682,7 +699,7 @@ impl<'a> Controller<'a> {
                             None => self.feedback(now, Feedback::HoldStart),
                         }
                         match action {
-                            Do::Hold(chord) if self.talking.is_none() => {
+                            Do::Hold(chord) if self.talking.is_none() && self.latched.is_none() => {
                                 info!("GESTURE: middle.hold: holding {chord:?}");
                                 if let Some(handle) = self.remote.hold(chord.modifiers, chord.usage) { self.talking = Some((handle, now)); }
                             }
@@ -810,6 +827,14 @@ impl<'a> Controller<'a> {
                 warn!("push-to-talk held 60 s without a release from the band: letting go");
                 self.remote.release(handle);
                 self.talking = None;
+            }
+        }
+        if let Some((handle, since)) = self.latched {
+            if now - since > bandit_profiles::LATCH_SECONDS {
+                warn!("a latched key held {:.0} s: letting go", bandit_profiles::LATCH_SECONDS);
+                self.remote.release(handle);
+                self.latched = None;
+                self.buzz_long(now);
             }
         }
         if let Some((handle, since, let_go)) = self.voice {
@@ -1294,6 +1319,7 @@ impl Drop for Controller<'_> {
         crate::cardputer::menu(false);
         crate::cardputer::chain(None);
         if let Some((handle, _)) = self.talking.take() { self.remote.release(handle); }
+        if let Some((handle, _)) = self.latched.take() { self.remote.release(handle); }
         if let Some((handle, ..)) = self.voice.take() { self.remote.release_media(handle); }
         self.end_switcher();
     }

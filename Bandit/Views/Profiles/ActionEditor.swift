@@ -19,7 +19,7 @@ struct ActionContext {
 
 /// The kinds of action the editor offers, read from and written to the action string.
 enum ActionKind: String, CaseIterable, Identifiable {
-    case unset, none, media, phoneMute, call, mouse, profile, host, menu, write, key, hold, type, buzz, apps, custom
+    case unset, none, media, phoneMute, call, mouse, profile, host, menu, write, key, hold, latch, type, buzz, apps, custom
 
     var id: String { rawValue }
 
@@ -37,6 +37,7 @@ enum ActionKind: String, CaseIterable, Identifiable {
         case .write: "Handwriting"
         case .key: "Key…"
         case .hold: "Hold key…"
+        case .latch: "Toggle held key…"
         case .type: "Type text…"
         case .buzz: "Play buzz"
         case .apps: "Switch app"
@@ -58,6 +59,7 @@ enum ActionKind: String, CaseIterable, Identifiable {
         case .write: "pencil.and.scribble"
         case .key: "keyboard"
         case .hold: "keyboard.badge.ellipsis"
+        case .latch: "lock.open"
         case .type: "text.cursor"
         case .buzz: "waveform"
         case .apps: "rectangle.on.rectangle"
@@ -80,6 +82,7 @@ enum ActionKind: String, CaseIterable, Identifiable {
         case "host": self = .host
         case "key": self = .key
         case "hold": self = .hold
+        case "latch": self = .latch
         case "type": self = .type
         case "buzz": self = .buzz
         case "apps": self = .apps
@@ -102,6 +105,7 @@ enum ActionKind: String, CaseIterable, Identifiable {
         case .write: "write"
         case .key: "key:enter"
         case .hold: "hold:alt+space"
+        case .latch: "latch:alt+space"
         case .type: "type:Hello"
         case .buzz: "buzz:tick"
         case .apps: "apps:next"
@@ -131,6 +135,7 @@ enum ActionKind: String, CaseIterable, Identifiable {
             }
         case .key: return "Key \(arg)"
         case .hold: return "Hold \(arg)"
+        case .latch: return "Toggle held \(arg)"
         case .type: return "Type “\(arg)”"
         case .buzz: return "Buzz: \(arg)"
         case .apps: return arg == "previous" ? "Previous app" : "Next app"
@@ -231,7 +236,7 @@ struct ActionEditor: View {
                     Text(argument.wrappedValue).tag(argument.wrappedValue)
                 }
             }
-        case .key, .hold:
+        case .key, .hold, .latch:
             ChordEditor(chord: argument)
         case .type:
             TextField("Text to type", text: argument)

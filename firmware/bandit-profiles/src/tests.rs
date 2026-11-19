@@ -373,3 +373,10 @@ fn chains_resolve_like_vim() {
     let steps: Vec<_> = chain("udlru").swipes().flat_map(|swipe| chains.swipe(swipe, 16.0, &bound)).collect();
     assert_eq!(steps, [Wait(chain("u")), Wait(chain("ud")), Wait(chain("udl")), Wait(chain("udlr")), Whole(chain("udlru"))]);
 }
+
+#[test]
+fn a_latch_is_a_chord_on_any_gesture() {
+    let set = ProfileSet::parse(r#"{"format":"bandit-profiles","version":1,"profiles":[{"id":"a","name":"A","gestures":{"middle.doubleTap":"latch:alt+space"}}]}"#).unwrap();
+    assert_eq!(set.profiles[0].action(Gesture::MiddleDoubleTap, HostKind::Mac), Some(&Action::Latch(Chord { modifiers: modifiers::ALT, usage: 0x2C })));
+    assert!(parse_action("latch:", &[], "x").is_err());
+}

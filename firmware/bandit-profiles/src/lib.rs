@@ -26,6 +26,8 @@ pub const MAX_PROFILES: usize = 12;
 pub const WRITE_SECONDS: u8 = 10;
 /// Apps one profile may list.
 pub const MAX_APPS: usize = 16;
+/// A `latch:` key lets go by itself after this long (a lost second tap).
+pub const LATCH_SECONDS: f64 = 600.0;
 /// The built-in profiles: what the dongle does with no file of yours (and what `profiles reset` restores).
 pub const DEFAULT_JSON: &str = include_str!("../profiles/default.json");
 /// Taps of one finger closer together than this count as one double or triple tap.
@@ -478,6 +480,9 @@ pub enum Action {
     Key(Chord),
     /// Pressed while the gesture is held (`middle.hold` only), released with it.
     Hold(Chord),
+    /// Pressed and kept down until it runs again (dictation that listens while its key is held,
+    /// started and stopped with taps), or for at most [`LATCH_SECONDS`].
+    Latch(Chord),
     /// Typed text (ASCII, US layout).
     Type(String),
     Click(Button),
@@ -980,6 +985,7 @@ pub fn parse_action_in(text: &str, names: &Names, path: &str) -> Result<Action, 
             "unknown media key \"{arg}\" (one of {})", Media::NAMES.map(|(n, _)| n).join(", "))))?),
         "key" => Action::Key(parse_chord(arg).map_err(fail)?),
         "hold" => Action::Hold(parse_chord(arg).map_err(fail)?),
+        "latch" => Action::Latch(parse_chord(arg).map_err(fail)?),
         "type" => {
             if arg.is_empty() || arg.len() > 64 || !arg.bytes().all(|b| (0x20..0x7f).contains(&b)) {
                 return Err(fail("type: is 1–64 printable ASCII characters".into()));
@@ -1023,7 +1029,7 @@ pub fn parse_action_in(text: &str, names: &Names, path: &str) -> Result<Action, 
             "previous" => Action::Apps(false),
             _ => return Err(fail(format!("unknown apps action \"{arg}\" (apps:next, apps:previous)"))),
         },
-        _ => return Err(fail(format!("unknown action \"{text}\" (none, menu, write, phoneMute, call:, media:, key:, hold:, type:, mouse:, profile:, host:, buzz:, apps:)"))),
+        _ => return Err(fail(format!("unknown action \"{text}\" (none, menu, write, phoneMute, call:, media:, key:, hold:, latch:, type:, mouse:, profile:, host:, buzz:, apps:)"))),
     })
 }
 

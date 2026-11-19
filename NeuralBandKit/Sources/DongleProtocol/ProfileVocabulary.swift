@@ -156,6 +156,7 @@ extension ProfileFormat {
         ("call:toggle", "One gesture for both: answers a ringing call, else hangs up the one in progress. Works whichever host is active. Firmware 0.17"),
         ("key:<chord>", "A key with modifiers, pressed and released (computers, TVs): key:enter, key:cmd+shift+m, key:f5, key:]"),
         ("hold:<chord>", "Held while middle.hold lasts (push-to-talk), released with the finger or after 60 s"),
+        ("latch:<chord>", "Pressed and kept down until the same gesture runs again, released after 10 minutes at most: a toggle for dictation that only listens while its key is held (latch:alt+space). Firmware 0.24"),
         ("type:<text>", "Types 1–64 printable ASCII characters (US layout)"),
         ("mouse:click · rightClick · middleClick", "Mouse buttons (computers; an iPhone with AssistiveTouch on)"),
         ("mouse:button4 … button8", "Extra mouse buttons. A computer: 4 back, 5 forward. An iPhone: AssistiveTouch gives each one an action, like Home, App Switcher, Control Center, Screenshot or a Shortcut. Firmware 0.16"),

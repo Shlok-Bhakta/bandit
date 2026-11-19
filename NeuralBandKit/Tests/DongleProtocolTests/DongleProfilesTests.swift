@@ -80,6 +80,13 @@ enum ProfileVectors {
         #expect(!set.profiles[1].allows(.phone))
     }
 
+    /// bandit-profiles' `a_latch_is_a_chord_on_any_gesture`.
+    @Test func aLatchIsAChordOnAnyGesture() throws {
+        let text = #"{"format":"bandit-profiles","version":1,"profiles":[{"id":"a","name":"A","gestures":{"middle.doubleTap":"latch:alt+space"}}]}"#
+        let set = try ProfileFormat.check(Data(text.utf8))
+        #expect(set.profiles[0].action(.middleDoubleTap, for: .mac) == .latch(Chord(modifiers: Chord.alt, usage: 0x2C)))
+    }
+
     @Test func theEverythingVectorResolvesByHost() throws {
         let data = try #require(try ProfileVectors.files("valid").first { $0.name == "everything.json" }?.data)
         let set = try ProfileFormat.check(data)

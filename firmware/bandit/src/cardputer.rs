@@ -98,6 +98,7 @@ fn action_name(action: &bandit_profiles::Action) -> String {
         Do::Call(Call::Toggle) => "Answer/End call".into(),
         Do::Key(chord) => chord_name(chord),
         Do::Hold(chord) => format!("hold {}", chord_name(chord)),
+        Do::Latch(chord) => format!("toggle {}", chord_name(chord)),
         Do::Type(text) => format!("type \"{text}\""),
         Do::Click(button) => match button {
             Button::Left => "Click".into(), Button::Right => "Right click".into(), Button::Middle => "Middle click".into(),

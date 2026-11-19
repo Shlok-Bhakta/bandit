@@ -249,6 +249,9 @@ public enum ProfileAction: Equatable, Sendable {
     case key(Chord)
     /// Pressed while `middle.hold` lasts, released with it.
     case hold(Chord)
+    /// Pressed and kept down until the gesture runs again (or 10 minutes): a toggle for
+    /// dictation that listens while its key is held.
+    case latch(Chord)
     case type(String)
     case click(MouseButton)
     /// Wheel steps, up positive.
@@ -656,9 +659,9 @@ extension ProfileFormat {
                 throw fail("unknown media key \"\(arg)\" (one of \(MediaKey.allCases.map(\.rawValue).joined(separator: ", ")))")
             }
             return .media(key)
-        case "key", "hold":
+        case "key", "hold", "latch":
             switch parseChord(arg) {
-            case .success(let chord): return kind == "key" ? .key(chord) : .hold(chord)
+            case .success(let chord): return kind == "key" ? .key(chord) : kind == "hold" ? .hold(chord) : .latch(chord)
             case .failure(let error): throw fail(error.message)
             }
         case "type":
@@ -710,7 +713,7 @@ extension ProfileFormat {
             guard arg == "next" || arg == "previous" else { throw fail("unknown apps action \"\(arg)\" (apps:next, apps:previous)") }
             return .apps(arg == "next")
         default:
-            throw fail("unknown action \"\(text)\" (none, menu, write, phoneMute, call:, media:, key:, hold:, type:, mouse:, profile:, host:, buzz:, apps:)")
+            throw fail("unknown action \"\(text)\" (none, menu, write, phoneMute, call:, media:, key:, hold:, latch:, type:, mouse:, profile:, host:, buzz:, apps:)")
         }
     }
 

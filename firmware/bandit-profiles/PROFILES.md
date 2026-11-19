@@ -178,6 +178,7 @@ when there's a default. Keys are `phone`, `computer`, `mac`, `windows`, `linux`,
 | `call:toggle` | One gesture for both: answers a ringing call, else hangs up the one in progress. Works whichever host is active (firmware 0.17) | Phone |
 | `key:<chord>` | A key with modifiers, pressed and released: `key:enter`, `key:cmd+shift+m`, `key:ctrl+alt+delete`, `key:f5`, `key:]` | Computer, TV |
 | `hold:<chord>` | Pressed while `middle.hold` lasts (push-to-talk), released with the finger, or after 60 s | Computer, TV |
+| `latch:<chord>` | Pressed and kept down until the same gesture runs again (released after 10 minutes at most, with a long buzz): a toggle for dictation that only listens while its key is held, like `latch:alt+space` on `middle.doubleTap`. Any gesture. Firmware 0.24.1 | Computer, TV |
 | `type:<text>` | Types 1–64 printable ASCII characters (US layout) | Computer, TV |
 | `mouse:click` · `mouse:rightClick` · `mouse:middleClick` | Mouse buttons | Computer, iPhone (AssistiveTouch on; firmware 0.16) |
 | `mouse:point` | `middle.hold` only: the air mouse while the finger is held (turn the forearm to move it), off when it lets go. Index taps in the next 3 s click where it stopped (firmware 0.17) | Computer, iPhone (AssistiveTouch on) |
