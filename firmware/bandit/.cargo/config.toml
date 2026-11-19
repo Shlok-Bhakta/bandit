@@ -8,9 +8,6 @@ rustflags = ["--cfg", "espidf_time64"]
 
 [unstable]
 build-std = ["std", "panic_abort"]
-# Without std's `backtrace` (on by default): Rust backtraces don't work here (the panic handler
-# prints its own), and its symbolizer's cache kept 1.4 KB of DRAM.
-build-std-features = ["panic-unwind"]
 
 [env]
 MCU = "esp32s3"
