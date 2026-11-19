@@ -7,9 +7,18 @@
 //! The controller's side (`moved`, `pen`, `guesses`) is a few atomics and a lock only it takes in
 //! the hot path; the screen's (`Pad`) reads them each round and redraws only what changed (the
 //! dot, the trail's new segment, the key under the dot) in small windows of the screen.
+//!
+//! Eyes-free, the hand's keyboard is wherever it imagines it, a few degrees across: the dot is
+//! still held at the edges, but the trace (`moved` with the pen down) is the pen's own way from
+//! where it went down, unclamped, so a small stroke near an edge keeps its shape.
+//!
+//! The swipe lab (the Cardputer's W, `lab_*`) collects labelled swipes: it prompts a word, the
+//! keyboard hidden, and the controller logs the prompt as `SWIPE label:` beside the trace.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
+
+use log::info;
 
 use u8g2_fonts::fonts;
 use u8g2_fonts::types::HorizontalAlignment;
@@ -41,8 +50,10 @@ static DOT: AtomicU32 = AtomicU32::new(0);
 static SEEN: AtomicU32 = AtomicU32::new(0);
 /// The last word's guesses and the one typed; empty while a word is drawn.
 static GUESSES: Mutex<(Vec<&'static str>, usize)> = Mutex::new((Vec::new(), 0));
-/// Where the dot is (key widths, `swipe::key_centre`'s frame) and when it last moved: the controller's alone.
-static HOVER: Mutex<(f64, [f64; 2])> = Mutex::new((f64::NEG_INFINITY, MIDDLE));
+/// When the dot last moved, where it is (key widths, `swipe::key_centre`'s frame, held at the
+/// keyboard's edges on a screen) and where the pen is (the same, never held: the trace). The
+/// controller's alone.
+static HOVER: Mutex<(f64, [f64; 2], [f64; 2])> = Mutex::new((f64::NEG_INFINITY, MIDDLE, MIDDLE));
 
 const FIX: f64 = 32.0;
 const PEN: u32 = 1 << 16;
@@ -53,28 +64,33 @@ pub(super) fn has_screen() { SCREEN.store(true, Ordering::Relaxed); }
 pub fn on_screen() -> bool { SCREEN.load(Ordering::Relaxed) }
 
 /// A gyro sample (°/s, the air mouse's frame: x right, y up) over `dt` s, `pen` down or not:
-/// moves the dot and returns where it is now (key widths).
+/// moves the dot, and returns where the pen is now (key widths): with the pen down, its way from
+/// where it went down, unclamped (the trace); up, the dot.
 pub fn moved(rate: [f64; 2], dt: f64, pen: bool) -> [f32; 2] {
     let now = crate::control::uptime();
     let mut hover = HOVER.lock().unwrap();
-    let (last, at) = &mut *hover;
+    let (last, at, free) = &mut *hover;
     if now - *last > RECENTRE { *at = MIDDLE; }
     *last = now;
     if pen || rate[0].hypot(rate[1]) >= HOVER_DEADZONE {
-        at[0] += rate[0] * dt / KEY_DEGREES;
-        at[1] += rate[1] * dt / KEY_DEGREES;
+        for (a, r) in [&mut *at, &mut *free].into_iter().flat_map(|p| p.iter_mut().zip(rate)) {
+            *a += r * dt / KEY_DEGREES;
+        }
     }
     if on_screen() {
         let [lo, hi] = swipe::KEYBOARD;
         at[0] = at[0].clamp(f64::from(lo[0]), f64::from(hi[0]));
         at[1] = at[1].clamp(f64::from(lo[1]), f64::from(hi[1]));
     }
+    // Pen up, the pen is the dot (so a stroke starts where the dot is).
+    if !pen { *free = *at; }
+    let pen_at = [free[0] as f32, free[1] as f32];
     let x = ((at[0] + 0.5) * FIX).round().clamp(0.0, 10.0 * FIX) as u32;
     let y = ((1.5 - at[1]) * FIX).round().clamp(0.0, 3.0 * FIX) as u32;
     let old = DOT.load(Ordering::Relaxed);
     DOT.store(old & !0xffff | x | y << 9, Ordering::Relaxed);
     SEEN.store((now * 1e3) as u32 | 1, Ordering::Relaxed);
-    [at[0] as f32, at[1] as f32]
+    pen_at
 }
 
 /// The pen down (the middle finger pressed: a new stroke, the old guesses gone) or up.
@@ -87,6 +103,83 @@ pub fn pen(down: bool) {
 
 /// The guesses for the word just swiped, and which of them is typed.
 pub fn guesses(words: &[&'static str], chosen: usize) { *GUESSES.lock().unwrap() = (words.to_vec(), chosen); }
+
+// ---- the swipe lab ----
+
+/// Words the swipe lab prompts, common ones of every length (two-letter ones are the hardest),
+/// all in swipe's lexicon; taken in a fixed shuffle (`LAB_STEP`), round and round.
+pub const LAB_WORDS: [&str; 122] = [
+    "the", "and", "you", "that", "was", "for", "are", "with", "his", "they", "this", "have", "from", "one", "had",
+    "word", "but", "not", "what", "all", "were", "when", "your", "can", "said", "there", "use", "each", "which",
+    "she", "how", "their", "will", "other", "about", "out", "many", "then", "them", "these", "some", "her",
+    "would", "make", "like", "him", "into", "time", "has", "look", "two", "more", "write", "see", "number", "way",
+    "could", "people", "than", "first", "water", "been", "call", "who", "now", "find", "long", "down", "day",
+    "did", "get", "come", "made", "may", "part", "hello", "thanks", "keyboard", "typing", "great", "today",
+    "please", "maybe", "right", "think", "going", "know", "good", "just", "we", "to", "of", "in", "is", "it",
+    "on", "or", "be", "at", "as", "if", "my", "no", "up", "go", "so", "me", "an", "do", "between", "something",
+    "important", "question", "computer", "together", "morning", "because", "little", "should", "through",
+    "before", "family",
+];
+/// Coprime with the list's length: consecutive prompts land far apart in it.
+const LAB_STEP: usize = 47;
+
+/// The swipe lab, while it runs: prompts so far, how the swiped ones went (top-1, top-5), and
+/// the last (its prompt, the decoder's best, where the prompt ranked).
+#[derive(Clone, Default, PartialEq)]
+pub(super) struct Lab {
+    pub prompted: usize,
+    pub swiped: u32,
+    pub top1: u32,
+    pub top5: u32,
+    pub last: Option<(&'static str, Option<&'static str>, Option<usize>)>,
+}
+
+impl Lab {
+    pub fn prompt(&self) -> &'static str { LAB_WORDS[self.prompted * LAB_STEP % LAB_WORDS.len()] }
+}
+
+static LAB: Mutex<Option<Lab>> = Mutex::new(None);
+
+/// The lab starts (from a random place in the list, so sessions differ) or stops.
+pub(super) fn lab_start() {
+    let start = (crate::control::uptime() * 1e3) as usize % LAB_WORDS.len();
+    *LAB.lock().unwrap() = Some(Lab { prompted: start, ..Lab::default() });
+    info!("SWIPE LAB: on (prompts a word, the keyboard hidden; swipe it eyes-free)");
+}
+
+pub(super) fn lab_stop() {
+    if let Some(lab) = LAB.lock().unwrap().take() {
+        info!("SWIPE LAB: off after {} swiped: {} first, {} in the top 5", lab.swiped, lab.top1, lab.top5);
+    }
+}
+
+/// The next prompt, the last one unswiped.
+pub(super) fn lab_skip() {
+    if let Some(lab) = LAB.lock().unwrap().as_mut() {
+        info!("SWIPE LAB: skipped {}", lab.prompt());
+        lab.prompted += 1;
+    }
+}
+
+/// The lab's state, for the screen.
+pub(super) fn lab() -> Option<Lab> { LAB.lock().unwrap().clone() }
+
+/// The word the lab wants swiped now, if it runs (the controller logs it as the trace's label).
+pub fn lab_prompt() -> Option<&'static str> { LAB.lock().unwrap().as_ref().map(Lab::prompt) }
+
+/// The decoder's guesses for the lab's prompt `label`: scored, and the next prompt comes. Returns
+/// where the label ranked (0 best), or None if it wasn't guessed at all.
+pub fn lab_result(label: &'static str, guesses: &[&'static str]) -> Option<usize> {
+    let rank = guesses.iter().position(|g| *g == label);
+    let mut lab = LAB.lock().unwrap();
+    let Some(lab) = lab.as_mut().filter(|lab| lab.prompt() == label) else { return rank };
+    lab.swiped += 1;
+    if rank == Some(0) { lab.top1 += 1; }
+    if rank.is_some_and(|r| r < 5) { lab.top5 += 1; }
+    lab.last = Some((label, guesses.first().copied(), rank));
+    lab.prompted += 1;
+    rank
+}
 
 /// Whether the keyboard shows: motion came lately.
 fn fresh() -> bool {

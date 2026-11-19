@@ -96,14 +96,29 @@ const DIAL_TICK: bandit_profiles::Pulse = bandit_profiles::Pulse { at_ms: 0, ms:
 const CHAIN_DEAD: [bandit_profiles::Pulse; 2] = [
     bandit_profiles::Pulse { at_ms: 0, ms: 35, strength: 60 }, bandit_profiles::Pulse { at_ms: 95, ms: 35, strength: 60 },
 ];
-/// Swipe typing: the most samples of a word's trace (~100 a second), the fewest worth decoding,
-/// how many guesses are kept, how long an index tap swaps in the next one (s), and how long wrist
-/// motion stays on after a word, so the next starts at once (turning it on takes the band ~0.8 s).
+/// Swipe typing: the most samples of a word's trace (~100 a second; a longer one is thinned to
+/// every other sample, so a slow word is kept whole), the fewest worth decoding, how many guesses
+/// are kept, how long an index tap swaps in the next one (s), and how long wrist motion stays on
+/// after a word, so the next starts at once (turning it on takes the band ~0.8 s).
 const SWIPE_SAMPLES: usize = 600;
 const SWIPE_MIN_SAMPLES: usize = 8;
 const SWIPE_GUESSES: usize = 5;
 const SWIPE_PICK: f64 = 3.0;
 const SWIPE_WARM: f64 = 60.0;
+/// A trace less than this across (degrees of wrist turn) types nothing: a pinch held still, or a
+/// word given up on. An eyes-free key can be under a degree, so this is about half of one.
+const SWIPE_MIN_TURN: f32 = 0.6;
+/// A gap in the motion stream up to this long (s) still moves the pen (its rate times the gap):
+/// the air mouse drops what's later than `MAX_DT`, but a stroke would lose that much of itself.
+const SWIPE_GAP: f64 = 0.15;
+/// The best guess beat the next by this much (nats, the decoder's score) or more: it's typed with
+/// one firm tick; else with two light ones, so the hand knows to check (an index tap swaps in the
+/// next guess). On the blind benchmark, a sure word is right 63% of the time, an unsure one 27%.
+const SWIPE_SURE: f32 = 1.0;
+const SWIPE_SURE_TICK: [bandit_profiles::Pulse; 1] = [bandit_profiles::Pulse { at_ms: 0, ms: 40, strength: 70 }];
+const SWIPE_UNSURE_TICKS: [bandit_profiles::Pulse; 2] = [
+    bandit_profiles::Pulse { at_ms: 0, ms: 25, strength: 40 }, bandit_profiles::Pulse { at_ms: 160, ms: 25, strength: 40 },
+];
 /// The band's orientation is this old at most (s) for a gesture's palm way.
 const PALM_FRESH: f64 = 1.0;
 /// Below this the wrist is still again and the next flick may come (°/s).
@@ -129,13 +144,31 @@ const WRITE_IDLE: f64 = 90.0;
 struct SwipeTrace {
     points: Vec<[f32; 2]>,
     held: bool,
+    /// Samples kept one in `stride` (doubled each time the trace fills), and how many to skip next.
+    stride: usize,
+    skip: usize,
 }
 
 impl SwipeTrace {
     /// The pen down, where the dot is (the next motion sample is the trace's first point).
     fn new() -> Self {
         crate::cardputer::pad::pen(true);
-        SwipeTrace { points: Vec::with_capacity(SWIPE_SAMPLES / 2), held: false }
+        SwipeTrace { points: Vec::with_capacity(SWIPE_SAMPLES / 2), held: false, stride: 1, skip: 0 }
+    }
+
+    /// One more sample; a full trace keeps every other one and takes half as many from then on.
+    fn push(&mut self, at: [f32; 2]) {
+        if self.skip > 0 {
+            self.skip -= 1;
+            return;
+        }
+        if self.points.len() == SWIPE_SAMPLES {
+            let mut i = 0;
+            self.points.retain(|_| { i += 1; i % 2 == 1 });
+            self.stride *= 2;
+        }
+        self.points.push(at);
+        self.skip = self.stride - 1;
     }
 }
 
@@ -212,6 +245,11 @@ pub struct Controller<'a> {
     swipe: Option<SwipeTrace>,
     swiped_trace: Option<Vec<[f32; 2]>>,
     swiped: Option<(Vec<&'static str>, usize, f64)>,
+    /// The last swiped word typed and its trace, until the next is swiped: kept then (and the
+    /// person's keyboard learnt from it), unless another gesture came between (a back-out).
+    kept: Option<(Vec<[f32; 2]>, &'static str)>,
+    /// The person's imagined keyboard, learnt from the words they kept (`swipe::Habits`).
+    habits: swipe::Habits,
     /// When the band's orientation (`up`) last came.
     up_at: f64,
     /// The palm's way last time it was read (its hysteresis starts from there).
@@ -299,7 +337,7 @@ impl<'a> Controller<'a> {
         remote.take_switched();
         Self {
             remote, router: GestureRouter::default(), knob: VolumeKnob::new(), haptics: Default::default(), alerts_until: f64::NEG_INFINITY, next_ring: f64::NEG_INFINITY,
-            gestures: 0, orientations: 0, swipe: None, swiped_trace: None, swiped: None, up_at: f64::NEG_INFINITY, facing: band_core::controls::palm::Palm::Down, motion_field: 0, battery_detail: None, motion: 0, hold: None, last_writing_request: f64::NEG_INFINITY, talking: None, voice: None, taps: Taps::default(), taps_for: remote.generation(),
+            gestures: 0, orientations: 0, swipe: None, swiped_trace: None, swiped: None, kept: None, habits: swipe::Habits::default(), up_at: f64::NEG_INFINITY, facing: band_core::controls::palm::Palm::Down, motion_field: 0, battery_detail: None, motion: 0, hold: None, last_writing_request: f64::NEG_INFINITY, talking: None, voice: None, taps: Taps::default(), taps_for: remote.generation(),
             chains: Chains::default(), chains_for: remote.generation(), chain_last: f64::NEG_INFINITY,
             menu: None, menu_closed: f64::NEG_INFINITY, quiet_off: false,
             hold_seen: f64::NEG_INFINITY, pointer: Pointer::default(), up: None,
@@ -475,6 +513,11 @@ impl<'a> Controller<'a> {
 
     /// A gesture of the active profile, if it binds one.
     fn gesture(&mut self, gesture: Gesture, now: f64) {
+        // After a swiped word: it may be this backing it out (Lab's middle.doubleTap erases a
+        // word), so it's not learnt from, and an index tap no longer swaps it (that would erase
+        // text that isn't it).
+        self.kept = None;
+        self.swiped = None;
         let Some(active) = self.active() else { return };
         let gesture = self.palmed(gesture, &active, now);
         let Some(action) = active.action(gesture).cloned() else { return };
@@ -926,18 +969,22 @@ impl Controller<'_> {
         let roll = self.roll();
         let pointer = &mut self.pointer;
         let dt = pointer.last_us.replace(timestamp_us).map(|last| timestamp_us.saturating_sub(last) as f64 / 1e6);
-        let Some(dt) = dt.filter(|dt| *dt > 0.0 && *dt <= MAX_DT) else { return };
+        let Some(dt) = dt.filter(|dt| *dt > 0.0 && *dt <= SWIPE_GAP) else { return };
         // Swipe typing: the wrist moves the keyboard's dot, pen up or down, in the air mouse's
-        // frame; a word being swiped is where it went.
+        // frame; a word being swiped is where the pen went (every sample, however slow: a small
+        // eyes-free stroke is all small motions).
         if swipes || self.swipe.is_some() {
             let [x, y] = screen(pointer.bias.rate(raw), roll);
             let y = if hand == Some(Hand::Left) { -y } else { y };
             let at = crate::cardputer::pad::moved([x, y], dt, self.swipe.is_some());
-            if let Some(trace) = self.swipe.as_mut().filter(|trace| trace.points.len() < SWIPE_SAMPLES) { trace.points.push(at); }
+            if let Some(trace) = self.swipe.as_mut() { trace.push(at); }
         }
+        if dt > MAX_DT { return; }
         let clutched = self.menu.is_none()
             && (points && self.hold.is_some() && now - self.hold_seen < HOLD_LOST || self.pointing.is_some_and(|at| now - at < POINT_MAX));
-        pointer.bias.learn(raw, dt);
+        // Not while a word is swiped: its slow corners and pauses (under 3 °/s) would be learnt
+        // as the gyro's offset, and drift the rest of the stroke.
+        if self.swipe.is_none() { pointer.bias.learn(raw, dt); }
         if !clutched {
             pointer.carry = [0.0; 2];
             return;
@@ -1011,29 +1058,73 @@ impl Controller<'_> {
 
 impl Controller<'_> {
     /// A swiped word's trace: the likeliest word typed (and a space), the rest kept for `next_guess`.
+    /// Over the Cardputer's keyboard it's decoded `glanced` (where it ran is a soft prior: the
+    /// screen may not be looked at); headless or in the swipe lab, by shape alone. Either way with
+    /// the person's keyboard as learnt so far.
     fn decode_swipe(&mut self, trace: Vec<[f32; 2]>, now: f64) {
+        // The word before wasn't backed out (`gesture` forgets it): the person kept it.
+        if let Some((kept, word)) = self.kept.take() { self.learn(&kept, word); }
         if trace.len() < SWIPE_MIN_SAMPLES {
             return info!("SWIPE: {} samples, too few: nothing typed (is wrist motion on?)", trace.len());
         }
-        // The trace, for tuning the decoder on real swipes (swipe's `replay` example reads these).
-        let on_screen = crate::cardputer::pad::on_screen();
-        info!("SWIPE: {} samples in key widths, {}", trace.len(), if on_screen { "over the keyboard on screen" } else { "no screen: shape only" });
+        let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
+        for p in &trace {
+            for axis in 0..2 { lo[axis] = lo[axis].min(p[axis]); hi[axis] = hi[axis].max(p[axis]); }
+        }
+        let across = (hi[0] - lo[0]).hypot(hi[1] - lo[1]) * crate::cardputer::pad::KEY_DEGREES as f32;
+        if across < SWIPE_MIN_TURN {
+            return info!("SWIPE: {} samples, {across:.2} degrees across: too small, nothing typed", trace.len());
+        }
+        let label = crate::cardputer::pad::lab_prompt();
+        let glanced = crate::cardputer::pad::on_screen() && label.is_none();
+        // The trace, for tuning the decoder on real swipes (swipe's `replay` example reads these;
+        // a label is the word the swipe lab asked for).
+        if let Some(word) = label { info!("SWIPE label: {word}"); }
+        info!("SWIPE: {} samples in key widths, {across:.1} degrees across, {}", trace.len(),
+              if glanced { "over the keyboard on screen (location a soft prior)" } else if label.is_some() { "swipe lab: shape only" } else { "no screen: shape only" });
         for (i, chunk) in trace.chunks(50).enumerate() {
             info!("SWIPE trace {i}: {}", chunk.iter().map(|[x, y]| format!("{x:.2},{y:.2}")).collect::<Vec<_>>().join(" "));
         }
         let started = std::time::Instant::now();
         let mut guesses = [None; SWIPE_GUESSES];
-        let decoder = if on_screen { swipe::Decoder::on_screen(swipe::LEXICON) } else { swipe::Decoder::new(swipe::LEXICON) };
+        let mut decoder = if glanced { swipe::Decoder::glanced(swipe::LEXICON) } else { swipe::Decoder::new(swipe::LEXICON) };
+        decoder.prior = self.habits.prior();
         decoder.decode(&trace, &mut guesses);
         let words: Vec<&'static str> = guesses.iter().flatten().map(|guess| guess.word).collect();
-        info!("SWIPE: {} in {} ms ({} samples)", guesses.iter().flatten().map(|g| format!("{} {:.1}", g.word, g.score)).collect::<Vec<_>>().join(", "),
-              started.elapsed().as_millis(), trace.len());
-        let Some(first) = words.first() else { return self.buzz_long(now) };
+        let scores: Vec<f32> = guesses.iter().flatten().map(|guess| guess.score).collect();
+        let sure = scores.len() < 2 || scores[1] - scores[0] >= SWIPE_SURE;
+        info!("SWIPE: {} in {} ms ({} samples; {}, habits from {:.0} words)", guesses.iter().flatten().map(|g| format!("{} {:.1}", g.word, g.score)).collect::<Vec<_>>().join(", "),
+              started.elapsed().as_millis(), trace.len(), if sure { "sure" } else { "unsure" }, self.habits.words());
+        let Some(first) = words.first().copied() else { return self.buzz_long(now) };
+        // One firm tick, sure; two light ones, not (the set's gesture buzz off: neither).
+        if crate::profiles::current().feedback(Feedback::Gesture).is_some() {
+            self.play(now, if sure { &SWIPE_SURE_TICK[..] } else { &SWIPE_UNSURE_TICKS[..] });
+        }
+        if let Some(label) = label {
+            // The lab types nothing: it scores the guess, and learns from the swipe when the
+            // label was among the guesses (as a person would have picked it).
+            let rank = crate::cardputer::pad::lab_result(label, &words);
+            info!("SWIPE LAB: {label}: {}", rank.map_or("not guessed".to_string(), |r| if r == 0 { "first".to_string() } else { format!("guess {}", r + 1) }));
+            if rank.is_some() { self.learn(&trace, label); }
+            return;
+        }
         self.remote.type_text(&format!("{first} "));
         crate::cardputer::note(format!("{first}    {}", words[1..].join("  ")));
         crate::cardputer::pad::guesses(&words, 0);
-        self.feedback(now, Feedback::Gesture);
         self.swiped = Some((words, 0, now + SWIPE_PICK));
+        self.kept = Some((trace, first));
+    }
+
+    /// The person kept `word` for `trace`: their keyboard's size, squash and turn learnt from it.
+    fn learn(&mut self, trace: &[[f32; 2]], word: &str) {
+        let mut decoder = swipe::Decoder::new(swipe::LEXICON);
+        decoder.prior = self.habits.prior();
+        let Some(fitted) = decoder.measure(trace, word) else { return };
+        self.habits.learn(&fitted);
+        if let Some(prior) = self.habits.prior() {
+            info!("SWIPE: kept {word}: keys {:.2} trace units (+-{:.0}%), squash {:.2}, turn {:.0} degrees, from {:.0} words",
+                  prior.scale[0].exp(), prior.scale[1] * 100.0, prior.aspect[0].exp(), prior.turn[0].to_degrees(), self.habits.words());
+        }
     }
 
     /// An index tap just after a swiped word: it's erased and the next guess typed instead.
@@ -1043,6 +1134,7 @@ impl Controller<'_> {
         *index = (*index + 1) % words.len();
         *until = now + SWIPE_PICK;
         let word = words[*index];
+        if let Some((_, kept)) = self.kept.as_mut() { *kept = word; }
         info!("SWIPE: next guess {word}");
         self.remote.type_text(&format!("{word} "));
         crate::cardputer::note(format!("{word}    guess {} of {}", *index + 1, words.len()));

@@ -34,6 +34,7 @@ keyboard mode it's typed too).
 | `B` | Buzz the band (find it) |
 | `A` / `I` | Open a pairing window for a computer / a phone (`` ` `` closes it) |
 | `fn K` (or `K`) | Keyboard mode: what you type goes to the active computer (`opt` is ⌘, `fn ; , . /` the arrows, `fn 1`… F1…); `fn K` again ends it. Typed keys aren't logged |
+| `W` | The swipe lab: prompts words to swipe eyes-free, for labelled logs (below); `space` skips one, any other key stops |
 | `H` | The list of keys |
 
 It's recognised by its keyboard controller (a TCA8418 on G8/G9). Without one (a XIAO, or a
@@ -46,11 +47,29 @@ QWERTY keyboard with a dot the wrist moves over it like a mouse: 3.5° of turn a
 keyboard is 35° across and 10.5° high, and the dot stops at its edges (push past one and come back
 to recentre; after 2 s without motion it starts on G). Pinching the middle finger puts the pen
 down where the dot is and draws the trail; letting go types the word, the guesses below it (an
-index tap within 3 s types the next one). The word is decoded where the trace ran on the keyboard,
-not only by its shape (`firmware/swipe`'s location channel), and logged as `SWIPE trace` lines in
-key widths: `cargo run --release --example replay -- dongle.log` in firmware/swipe replays them.
-Only the dot, the trail's new segment and the key under the dot are redrawn as it moves, in small
-windows of the screen.
+index tap within 3 s types the next one). Only the dot, the trail's new segment and the key under
+the dot are redrawn as it moves, in small windows of the screen.
+
+**Eyes-free.** The keyboard needn't be looked at: a small wave of the hand over one imagined (a
+few degrees across) types too. The trace is the pen's own way from where it went down, never held
+at the keyboard's edges (the dot still is), every sample counted however slow, a radio gap up to
+0.15 s still moving it, and the gyro's offset isn't learnt while the pen is down (a stroke's slow
+corners would drift the rest). It's decoded `Decoder::glanced`: shape first, and where it ran on
+the keyboard only a soft prior (it helps a trace drawn over the keys, and costs a blind one
+nothing). Headless, by shape alone. Each word typed and not backed out (no other gesture before the
+next swipe, e.g. Lab's `middle.doubleTap`, alt+backspace) teaches the decoder the hand's keyboard
+(`swipe::Habits`: its size, squash and turn; no calibration). One firm tick says the decoder was
+sure; two light ticks, unsure: check it, and an index tap within 3 s swaps in the next guess. A
+trace under 0.6° across (a pinch held still) types nothing. firmware/swipe's BENCH.md has the
+numbers.
+
+**The swipe lab** (`W`) collects labelled swipes for tuning: it shows a common word (not the
+keyboard) and the score so far. Swipe it eyes-free, and it logs `SWIPE label: <word>` before the
+trace lines, scores the guess (right, guess n, missed), learns from it, and shows the next. It types
+nothing. It needs a profile whose `middle.hold` is `swipe`, on a computer. With the dongle on the
+logging host, `make log SECS=900 > swipes.log` (in firmware/bandit), then in firmware/swipe `cargo
+run --release --example replay -- swipes.log` prints top-1/3/5 and MRR by word length (the real-data
+metric). Every swiped word is logged as `SWIPE trace` lines in key widths, labelled or not.
 
 ### Moving the dongle to another board
 

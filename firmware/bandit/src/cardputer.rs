@@ -649,6 +649,9 @@ enum Screen {
     Gestures(usize),
     /// Teaching it this wrist's palm down (0), then palm up (1), for `palmUp.` gestures.
     Palm(u8),
+    /// The swipe lab (W): a word to swipe eyes-free, the keyboard hidden; the dongle logs it as
+    /// the trace's label (`pad::lab_prompt`), for scoring the decoder on real swipes.
+    SwipeLab,
 }
 
 /// Gestures on a page of that screen.
@@ -706,6 +709,8 @@ struct View {
     /// Swipe typing's keyboard, over the home screen while it shows (`pad`): the last word's
     /// guesses and the one typed. Its dot and trail are drawn as they move, not from here.
     pad: Option<(Vec<&'static str>, usize)>,
+    /// On the swipe lab: its state, and whether the active profile swipes on a computer.
+    lab: Option<(pad::Lab, bool)>,
 }
 
 struct Ui<'d> {
@@ -779,7 +784,7 @@ impl<'d> Ui<'d> {
                 self.sample_signal(watched);
             }
             // The signal screen stays lit (it's carried around), and the palm one while it's taught.
-            if !self.dark && self.touched.elapsed() >= SCREEN_ON && !matches!(self.screen, Screen::Signal | Screen::Palm(_)) {
+            if !self.dark && self.touched.elapsed() >= SCREEN_ON && !matches!(self.screen, Screen::Signal | Screen::Palm(_) | Screen::SwipeLab) {
                 self.dark = true;
                 self.display.light(false);
             }
@@ -880,6 +885,7 @@ impl<'d> Ui<'d> {
         // Taken once: the guard lives to the end of the statement, so a second lock in the same
         // `View { .. }` deadlocks the screen (0.22.8).
         let chain = CHAIN.lock().unwrap().clone();
+        let lab = if self.screen == Screen::SwipeLab { pad::lab() } else { None };
         let band = control::band();
         let state = if control::paused() { "paused" } else { band.state };
         let active = self.remote.active_profile();
@@ -889,6 +895,7 @@ impl<'d> Ui<'d> {
         });
         let hosts = self.remote.hosts();
         let host = hosts.iter().find(|host| host.3).map(|host| (host.2.clone(), host.1));
+        let swipes = active.as_ref().is_some_and(|(set, index, kind)| kind.computer() && set.profiles[*index].swipes(kind.host_kind()));
         let update = crate::ota::progress();
         let update = (update.state == "receiving" || update.state == "verifying").then_some((update.got, update.of.max(1)));
         if self.toast.as_ref().is_some_and(|(_, at)| at.elapsed() > TOAST) { self.toast = None; }
@@ -920,6 +927,7 @@ impl<'d> Ui<'d> {
                 .map(|(letter, action)| (letter.to_ascii_uppercase(), action_name(action))).collect()),
             pad: (self.screen == Screen::Home && !MENU_OPEN.load(Ordering::Relaxed) && chain.is_none() && update.is_none()).then(pad::shown).flatten(),
             chain,
+            lab: lab.map(|lab| (lab, swipes)),
             tick: if animating { (uptime.as_millis() / 500) as u32 } else { 0 },
         }
     }
@@ -937,6 +945,7 @@ impl<'d> Ui<'d> {
             Screen::Help | Screen::Signal => self.screen = Screen::Home,
             Screen::Gestures(page) => self.gestures_key(press, page),
             Screen::Palm(step) => self.palm_key(press, step),
+            Screen::SwipeLab => self.lab_key(press),
             Screen::Home => self.shortcut(press),
         }
     }
@@ -985,6 +994,10 @@ impl<'d> Ui<'d> {
             's' => {
                 self.signal.lowest = None;
                 self.screen = Screen::Signal;
+            }
+            'w' => {
+                pad::lab_start();
+                self.screen = Screen::SwipeLab;
             }
             _ => {}
         }
@@ -1071,6 +1084,7 @@ impl<'d> Ui<'d> {
             Screen::Signal => return self.signal(view),
             Screen::Gestures(page) => return self.gestures(view, page),
             Screen::Palm(step) => return self.palm(view, step),
+            Screen::SwipeLab => return self.lab(view),
             Screen::Typing => self.typing(view),
             Screen::Home => self.home(view),
         }
@@ -1198,7 +1212,7 @@ impl<'d> Ui<'d> {
             ("A", "pair computer", "I", "pair phone"),
             ("G", "gestures", "S", "signal"),
             ("O", "palm up/down", "esc", "end pairing"),
-            ("fn K", "keyboard mode", "", ""),
+            ("fn K", "keyboard mode", "W", "swipe lab"),
         ];
         for (i, (k1, a1, k2, a2)) in rows.iter().enumerate() {
             let y = 30 + i as i32 * 13;
@@ -1212,6 +1226,43 @@ impl<'d> Ui<'d> {
             None => "any key to close".to_string(),
         };
         f.text::<fonts::u8g2_font_helvR08_tr>(&footer, WIDTH as i32 / 2, 131, HorizontalAlignment::Center, DIM);
+    }
+
+    /// The swipe lab: space skips the word, any other key stops.
+    fn lab_key(&mut self, press: Press) {
+        if press.key == ' ' {
+            pad::lab_skip();
+        } else {
+            pad::lab_stop();
+            self.screen = Screen::Home;
+        }
+    }
+
+    /// The swipe lab: the word to swipe (no keyboard: eyes-free), how the last went, the score.
+    fn lab(&mut self, view: &View) {
+        let Some((lab, swipes)) = view.lab.as_ref() else { return };
+        let f = &mut self.frame;
+        f.text::<fonts::u8g2_font_helvB08_tr>("SWIPE LAB", 8, 32, HorizontalAlignment::Left, LIGHT);
+        if lab.swiped > 0 {
+            let score = format!("{} of {} first, {} top 5", lab.top1, lab.swiped, lab.top5);
+            f.text::<fonts::u8g2_font_helvR08_tr>(&score, WIDTH as i32 - 8, 32, HorizontalAlignment::Right, DIM);
+        }
+        let word = fit::<fonts::u8g2_font_fub20_tr>(lab.prompt(), WIDTH as i32 - 16);
+        f.text::<fonts::u8g2_font_fub20_tr>(&word, WIDTH as i32 / 2, 68, HorizontalAlignment::Center, WHITE);
+        let (hint, ink) = if *swipes { ("swipe it, eyes off the screen", TEXT) } else { ("needs a profile whose middle hold swipes", AMBER) };
+        let hint = fit::<fonts::u8g2_font_helvR10_tr>(hint, WIDTH as i32 - 16);
+        f.text::<fonts::u8g2_font_helvR10_tr>(&hint, WIDTH as i32 / 2, 88, HorizontalAlignment::Center, ink);
+        if let Some((label, got, rank)) = lab.last {
+            let (verdict, ink) = match rank {
+                Some(0) => ("right".to_string(), GREEN),
+                Some(r) => (format!("guess {}", r + 1), AMBER),
+                None => ("missed".to_string(), RED),
+            };
+            let last = format!("{label}: {} ({verdict})", got.unwrap_or("-"));
+            let last = fit::<fonts::u8g2_font_helvR10_tr>(&last, WIDTH as i32 - 16);
+            f.text::<fonts::u8g2_font_helvR10_tr>(&last, WIDTH as i32 / 2, 110, HorizontalAlignment::Center, ink);
+        }
+        f.text::<fonts::u8g2_font_helvR08_tr>("space skips      any other key stops", WIDTH as i32 / 2, 133, HorizontalAlignment::Center, DIM);
     }
 
     /// O records the palm's way the screen asks for; any other key stops.
