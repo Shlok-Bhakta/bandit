@@ -38,15 +38,12 @@ static UPDATER: std::sync::OnceLock<Updater> = std::sync::OnceLock::new();
 pub fn serial_update(line: &str) {
     use base64::Engine;
     use sha2::Digest;
-    crate::memory::guard_check("serial_update");
     let Some(updater) = UPDATER.get() else { return warn!("UPDATE: not ready") };
     let (encoded, check) = line.rsplit_once(' ').unwrap_or((line, ""));
     let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(encoded) else { return };
     let digest = sha2::Sha256::digest(&bytes);
     let expected: String = digest[..4].iter().map(|b| format!("{b:02x}")).collect();
-    crate::memory::watch(&expected as *const String as usize);
     if check == expected { updater.write_blocking(&bytes) }
-    crate::memory::unwatch();
 }
 pub fn paused() -> bool { PAUSED.load(Ordering::SeqCst) }
 
@@ -186,7 +183,7 @@ pub fn band() -> Band { BAND.lock().unwrap().clone() }
 const RING_BYTES: usize = 12 * 1024;
 /// Of those, this many are in RTC slow memory (8 KB nothing else uses: no ULP, no deep sleep), so
 /// only the rest come out of the heap.
-const RING_RTC: usize = 0; // DIAG: 8 * 1024 - 256
+const RING_RTC: usize = 8 * 1024 - 256;
 
 #[link_section = ".rtc_noinit.bandit_ring"]
 static mut RING_RTC_BYTES: std::mem::MaybeUninit<[u8; RING_RTC]> = std::mem::MaybeUninit::uninit();
@@ -411,7 +408,6 @@ impl Control {
                 let mut piece = [0u8; PIECE_BYTES];
                 loop {
                     std::thread::sleep(Duration::from_millis(250));
-                    crate::memory::guard_check("control");
                     ticks += 1;
                     if ticks == 120 { at_30s(); }
                     if BUTTON_PRESSED.swap(false, Ordering::SeqCst) {

@@ -76,7 +76,7 @@ const QUEUE_BYTES: usize = 24 * 1024;
 /// whatever the chunk size.
 const QUEUE_LEN: usize = 96;
 /// The flash writer ends this long after the last write, with no update going on.
-const IDLE_EXIT: Duration = Duration::MAX;
+const IDLE_EXIT: Duration = Duration::from_secs(30);
 
 /// The connection handle the serial console's updates use: replies are logged, not notified.
 pub const SERIAL: u16 = u16::MAX;
@@ -84,13 +84,7 @@ pub const SERIAL: u16 = u16::MAX;
 impl Updater {
     /// `characteristic` is the Update characteristic, for replies.
     pub fn start(characteristic: Arc<Mutex<BLECharacteristic>>) -> Self {
-        let updater = Self { running: Arc::default(), queued: Arc::new(std::sync::atomic::AtomicUsize::new(0)), characteristic };
-        // DIAG: the writer from boot, as before 0.23.2 (it never ends: IDLE_EXIT).
-        let (sender, receiver) = sync_channel(QUEUE_LEN);
-        let (slot, characteristic, queued) = (updater.running.clone(), updater.characteristic.clone(), updater.queued.clone());
-        crate::memory::spawn(c"ota", 8192, move || worker(receiver, characteristic, queued, slot)).expect("ota thread");
-        *updater.running.lock().unwrap() = Some(sender);
-        updater
+        Self { running: Arc::default(), queued: Arc::new(std::sync::atomic::AtomicUsize::new(0)), characteristic }
     }
 
     /// Hands `message` to the flash writer, starting it for an update's beginning (anything else
@@ -132,10 +126,7 @@ impl Updater {
 
     fn submit(&self, data: &[u8], handle: u16, wait: bool) {
         let message = match data {
-            [op @ (0x01 | 0x04 | 0x05), a, b, c, d] => {
-                NO_WRITES.store(*op == 0x05, std::sync::atomic::Ordering::SeqCst);
-                Message::Begin { total: u32::from_le_bytes([*a, *b, *c, *d]), handle, dry: *op != 0x01 }
-            }
+            [op @ (0x01 | 0x04), a, b, c, d] => Message::Begin { total: u32::from_le_bytes([*a, *b, *c, *d]), handle, dry: *op == 0x04 },
             [0x02, a, b, c, d, rest @ ..] if !rest.is_empty() => Message::Data { offset: u32::from_le_bytes([*a, *b, *c, *d]), bytes: rest.to_vec() },
             [0x03] => Message::Abort,
             _ => { warn!("UPDATE: unknown write ({} bytes)", data.len()); return; }
@@ -278,7 +269,7 @@ fn worker(receiver: Receiver<Message>, characteristic: Arc<Mutex<BLECharacterist
                             }
                         }
                         let label = String::from_utf8_lossy(&current.header[16..64]).trim_end_matches('\0').to_string();
-                        info!("UPDATE: signature OK ({label}); writing the spare slot ({} B of the writer's stack never used)", crate::memory::own_stack_unused());
+                        info!("UPDATE: signature OK ({label}); writing the spare slot");
                     }
                 }
                 if !data.is_empty() {
@@ -340,12 +331,9 @@ fn worker(receiver: Receiver<Message>, characteristic: Arc<Mutex<BLECharacterist
 /// from one on probation), so a new image can show its updates work before it confirms itself.
 const DRY_BASE: u32 = 2 * 1024 * 1024;
 const SECTOR: u32 = 4096;
-/// DIAG: a rehearsal (`05`) that writes nothing.
-static NO_WRITES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// `data` at `offset` into the image, written at the spare slot's far end (erased a sector ahead).
 fn rehearse(spare: *const sys::esp_partition_t, erased: &mut u32, offset: u32, data: &[u8]) -> i32 {
-    if NO_WRITES.load(std::sync::atomic::Ordering::SeqCst) { return 0; }
     let end = offset + data.len() as u32;
     while *erased < end {
         let rc = unsafe { sys::esp_partition_erase_range(spare, (DRY_BASE + *erased) as usize, SECTOR as usize) };

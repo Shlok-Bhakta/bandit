@@ -84,5 +84,6 @@ CONFIG_ESP_COEX_SW_COEXIST_ENABLE=n
 # can wait out a flash write, and stays out of IRAM (whose growth comes out of the heap).
 CONFIG_SPI_MASTER_ISR_IN_IRAM=n
 
-# DIAG: a watchpoint at the end of the running task's stack (an overflow stops there).
+# A watchpoint at the end of the running task's stack: an overflow stops there, with its task's
+# name, instead of corrupting whatever is next to it.
 CONFIG_FREERTOS_WATCHPOINT_END_OF_STACK=y

@@ -60,10 +60,8 @@ if mode == "probe" and done and done[0] == "83":
     mark, end = len(log), time.time() + 20
     while time.time() < end and b"on probation" not in log[mark:]: replies(); time.sleep(0.05)
     drain(6)
-    print("rehearsal without flash writes from the new image:", flush=True)
-    if update(b"\x05", 75):
-        print("rehearsal from the new image:", flush=True)
-        update(b"\x04", 75)
+    print("rehearsal from the new image:", flush=True)
+    update(b"\x04", 75)
 drain(watch)
 text = re.sub(r"\x1b\[[0-9;]*m", "", log.decode(errors="replace"))
 open("target/serial-ota.log", "w").write(text)

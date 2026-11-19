@@ -100,7 +100,7 @@ pub fn spawn_task<F: FnOnce() + Send + 'static>(name: &'static std::ffi::CStr, s
         // SAFETY: `arg` is the Box `spawn_task` leaked for this task, taken back once.
         let f = unsafe { Box::from_raw(arg as *mut F) };
         f();
-        unsafe { sys::vTaskDelete(std::ptr::null_mut()) };
+        end_task();
     }
     let arg = Box::into_raw(Box::new(f));
     // SAFETY: the task takes `arg` back (or it's taken back here if there's no task).
@@ -110,6 +110,30 @@ pub fn spawn_task<F: FnOnce() + Send + 'static>(name: &'static std::ffi::CStr, s
     } == 1;
     if !created { drop(unsafe { Box::from_raw(arg) }); }
     created
+}
+
+unsafe extern "C" {
+    /// ESP-IDF's pthread layer: runs the calling task's thread-local destructors (as pthread_exit
+    /// does) and forgets its thread-locals.
+    fn pthread_internal_local_storage_destructor_callback(handle: sys::TaskHandle_t);
+}
+
+/// A task's thread-locals (std's thread handle, ids, …, made by whatever it ran) destroyed on its
+/// own stack. Left to its deletion, the idle task runs their destructors, on 1.5 KB of stack with
+/// ~0.7 KB to spare: 0.23.9-0.23.17 crashed so, in serial updates and once in a context switch.
+fn drop_thread_locals() {
+    // DIAG: whether there were any.
+    if !unsafe { sys::pvTaskGetThreadLocalStoragePointer(std::ptr::null_mut(), 0) }.is_null() {
+        log::info!("DIAG: a task's thread-locals destroyed on its own stack");
+    }
+    unsafe { pthread_internal_local_storage_destructor_callback(std::ptr::null_mut()) };
+}
+
+/// The end of a task `spawn_task` made.
+fn end_task() -> ! {
+    drop_thread_locals();
+    unsafe { sys::vTaskDelete(std::ptr::null_mut()) };
+    unreachable!()
 }
 
 /// `tskNO_AFFINITY`: either core.
@@ -133,6 +157,7 @@ fn run_job(name: &'static std::ffi::CStr, stack: usize, priority: u8, job: &mut 
         unsafe {
             let job = &*(arg as *const Job);
             (*(job.job as *mut &mut (dyn FnMut() + Send)))();
+            drop_thread_locals();
             sys::xQueueGenericSend(job.done, std::ptr::null(), 0, 0);
             sys::vTaskDelete(std::ptr::null_mut());
         }
@@ -151,43 +176,4 @@ fn run_job(name: &'static std::ffi::CStr, stack: usize, priority: u8, job: &mut 
     if created { unsafe { sys::xQueueSemaphoreTake(done, u32::MAX) }; }
     unsafe { sys::vQueueDelete(done) };
     created
-}
-
-// DIAG: a block filled with a pattern right after the USB serial driver's buffers, checked often.
-static GUARD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-const GUARD_BYTES: usize = 512;
-
-pub fn guard_place(what: &str) {
-    let block = vec![0xA5u8; GUARD_BYTES].leak();
-    GUARD.store(block.as_ptr() as usize, std::sync::atomic::Ordering::SeqCst);
-    log::info!("DIAG: guard at {:p} ({what})", block.as_ptr());
-}
-
-pub fn guard_check(place: &str) {
-    let at = GUARD.load(std::sync::atomic::Ordering::SeqCst);
-    if at == 0 { return; }
-    // SAFETY: the leaked block `guard_place` made, never freed.
-    let block = unsafe { std::slice::from_raw_parts_mut(at as *mut u8, GUARD_BYTES) };
-    let Some(first) = block.iter().position(|&b| b != 0xA5) else { return };
-    let last = block.iter().rposition(|&b| b != 0xA5).unwrap_or(first);
-    let shown = &block[first..(first + 48).min(GUARD_BYTES)];
-    let hex: String = shown.iter().map(|b| format!("{b:02x}")).collect();
-    let text: String = shown.iter().map(|&b| if (0x20..0x7f).contains(&b) { b as char } else { '.' }).collect();
-    log::warn!("DIAG: guard at {at:#x} corrupted ({place}): bytes {first}..={last}: {hex} \"{text}\"");
-    block.fill(0xA5);
-}
-
-pub fn stack_start() -> usize { unsafe { sys::pxTaskGetStackStart(std::ptr::null_mut()) as usize } }
-
-/// DIAG: a store watchpoint (0) on 16 bytes at `addr`, on both cores: whoever writes there stops.
-pub fn watch(addr: usize) {
-    unsafe extern "C" fn set(arg: *mut std::ffi::c_void) {
-        unsafe { sys::esp_cpu_set_watchpoint(0, arg as *const _, 16, sys::esp_cpu_watchpoint_trigger_t_ESP_CPU_WATCHPOINT_STORE) };
-    }
-    for cpu in 0..2 { unsafe { sys::esp_ipc_call_blocking(cpu, Some(set), (addr & !15) as *mut _) }; }
-}
-
-pub fn unwatch() {
-    unsafe extern "C" fn clear(_: *mut std::ffi::c_void) { unsafe { sys::esp_cpu_clear_watchpoint(0) }; }
-    for cpu in 0..2 { unsafe { sys::esp_ipc_call_blocking(cpu, Some(clear), std::ptr::null_mut()) }; }
 }

@@ -246,7 +246,6 @@ fn spawn_serial_reader(partition: EspDefaultNvsPartition, remote: Remote) {
         esp_idf_svc::sys::usb_serial_jtag_driver_install(&mut config);
         esp_idf_svc::sys::esp_vfs_usb_serial_jtag_use_driver();
     }
-    memory::guard_place("after the USB serial driver");
     // It used 3 KB of 8 (0.15.1), with the commands' own: command threads get 6 KB too. `OWNER`
     // derives its public key on a thread of its own.
     memory::spawn(c"serial", 6144, move || {
@@ -254,7 +253,6 @@ fn spawn_serial_reader(partition: EspDefaultNvsPartition, remote: Remote) {
                 Ok(nvs) => nvs,
                 Err(error) => { error!("serial: NVS unavailable: {error}"); return; }
             };
-            log::info!("DIAG: serial's stack from {:#x}", memory::stack_start());
             let stdin = std::io::stdin();
             for line in stdin.lock().lines().map_while(Result::ok) {
                 handle_serial(line.trim(), &mut nvs, &remote);
