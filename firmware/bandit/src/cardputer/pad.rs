@@ -184,9 +184,9 @@ fn span(a: (i32, i32), b: (i32, i32), pad: i32) -> Rect {
     (x, y, (a.0 - b.0).abs() + 2 * pad + 1, (a.1 - b.1).abs() + 2 * pad + 1)
 }
 
-/// The key under a point (px), by letter.
+/// The key under a point (px), by letter (the keyboard's bottom edge is still its bottom row).
 fn key_at((x, y): (i32, i32)) -> Option<u8> {
-    let row = (y - TOP).div_euclid(KEY);
+    let row = (y.min(TOP + 3 * KEY - 1) - TOP).div_euclid(KEY);
     let keys = ROWS.get(usize::try_from(row).ok()?)?;
     let column = (x - OFFSET[row as usize]).div_euclid(KEY);
     keys.get(usize::try_from(column).ok()?).copied()

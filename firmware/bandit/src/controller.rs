@@ -118,13 +118,20 @@ const SWITCHER_MAX: f64 = 15.0;
 /// costs battery); any gesture wakes it.
 const WRITE_IDLE: f64 = 90.0;
 
-/// A word being swiped: where the wrist has gone since the middle finger went down (degrees, the
-/// air mouse's frame: x right, y up), and whether the band has called it a hold yet (a tap isn't
-/// a word).
+/// A word being swiped: where the wrist has taken the keyboard's dot since the middle finger went
+/// down (key widths, the keyboard's frame: `cardputer::pad`), and whether the band has called it a
+/// hold yet (a tap isn't a word).
 struct SwipeTrace {
     points: Vec<[f32; 2]>,
-    at: [f64; 2],
     held: bool,
+}
+
+impl SwipeTrace {
+    /// The pen down, where the dot is (the next motion sample is the trace's first point).
+    fn new() -> Self {
+        crate::cardputer::pad::pen(true);
+        SwipeTrace { points: Vec::with_capacity(SWIPE_SAMPLES / 2), held: false }
+    }
 }
 
 /// The air mouse: the wrist's turn, while a pinch is held, as pointer moves.
@@ -519,10 +526,15 @@ impl<'a> Controller<'a> {
                 }
                 if message.finger == "middle" && !message.synthetic && (message.action == "press" || message.derived_action == "buttonPress")
                     && self.swipe.is_none() && active.as_ref().is_some_and(|a| a.kind.computer() && a.profile().swipes(a.kind.host_kind())) {
-                    self.swipe = Some(SwipeTrace { points: Vec::with_capacity(SWIPE_SAMPLES / 2), at: [0.0; 2], held: false });
+                    self.swipe = Some(SwipeTrace::new());
+                    // A middle tap brings the keyboard up too (motion on, and staying on).
+                    self.pointer_warm_until = now + SWIPE_WARM;
                 }
                 if message.finger == "middle" && released {
-                    if let Some(trace) = self.swipe.take().filter(|trace| trace.held) { self.swiped_trace = Some(trace.points); }
+                    if let Some(trace) = self.swipe.take() {
+                        crate::cardputer::pad::pen(false);
+                        if trace.held { self.swiped_trace = Some(trace.points); }
+                    }
                     if let Some((handle, _)) = self.talking.take() { self.remote.release(handle); }
                     if let Some(voice) = &mut self.voice { voice.2 = true; }
                     if self.pointing.take().is_some() {
@@ -622,7 +634,7 @@ impl<'a> Controller<'a> {
                             }
                             Do::Swipe if active.kind.computer() => {
                                 info!("GESTURE: {}: swipe a word", held.name());
-                                self.swipe.get_or_insert_with(|| SwipeTrace { points: Vec::with_capacity(SWIPE_SAMPLES / 2), at: [0.0; 2], held: false }).held = true;
+                                self.swipe.get_or_insert_with(SwipeTrace::new).held = true;
                                 self.pointer_warm_until = now + SWIPE_WARM;
                             }
                             Do::Swipe => {
@@ -655,7 +667,8 @@ impl<'a> Controller<'a> {
             Event::Motion { timestamp_us, gyro } => {
                 self.motion += 1;
                 let flicks = active.as_ref().is_some_and(|a| a.profile().flicks(a.kind.host_kind()));
-                self.point(timestamp_us, gyro, now, active.as_ref().is_some_and(Active::points), hand);
+                let swipes = active.as_ref().is_some_and(|a| a.kind.computer() && a.profile().swipes(a.kind.host_kind()));
+                self.point(timestamp_us, gyro, now, active.as_ref().is_some_and(Active::points), swipes, hand);
                 if let Some(direction) = self.flick(gyro, now, flicks, hand) { self.gesture(direction.gesture(), now); }
             }
             Event::DialState(on) => {
@@ -895,17 +908,18 @@ impl Controller<'_> {
 
     /// One gyro sample: in a pointer profile with a pinch held, a pointer move (`screen`). The gyro's resting offset is
     /// learned from every still sample: motion streams only during pinch holds (`poll`).
-    fn point(&mut self, timestamp_us: u64, raw: [f64; 3], now: f64, points: bool, hand: Option<Hand>) {
+    fn point(&mut self, timestamp_us: u64, raw: [f64; 3], now: f64, points: bool, swipes: bool, hand: Option<Hand>) {
         let roll = self.roll();
         let pointer = &mut self.pointer;
         let dt = pointer.last_us.replace(timestamp_us).map(|last| timestamp_us.saturating_sub(last) as f64 / 1e6);
         let Some(dt) = dt.filter(|dt| *dt > 0.0 && *dt <= MAX_DT) else { return };
-        // A word being swiped: where the wrist has gone, in the air mouse's frame.
-        if let Some(trace) = self.swipe.as_mut() {
+        // Swipe typing: the wrist moves the keyboard's dot, pen up or down, in the air mouse's
+        // frame; a word being swiped is where it went.
+        if swipes || self.swipe.is_some() {
             let [x, y] = screen(pointer.bias.rate(raw), roll);
             let y = if hand == Some(Hand::Left) { -y } else { y };
-            trace.at = [trace.at[0] + x * dt, trace.at[1] + y * dt];
-            if trace.points.len() < SWIPE_SAMPLES { trace.points.push([trace.at[0] as f32, trace.at[1] as f32]); }
+            let at = crate::cardputer::pad::moved([x, y], dt, self.swipe.is_some());
+            if let Some(trace) = self.swipe.as_mut().filter(|trace| trace.points.len() < SWIPE_SAMPLES) { trace.points.push(at); }
         }
         let clutched = self.menu.is_none()
             && (points && self.hold.is_some() && now - self.hold_seen < HOLD_LOST || self.pointing.is_some_and(|at| now - at < POINT_MAX));
@@ -987,19 +1001,23 @@ impl Controller<'_> {
         if trace.len() < SWIPE_MIN_SAMPLES {
             return info!("SWIPE: {} samples, too few: nothing typed (is wrist motion on?)", trace.len());
         }
-        // The trace, for tuning the decoder on real swipes.
+        // The trace, for tuning the decoder on real swipes (swipe's `replay` example reads these).
+        let on_screen = crate::cardputer::pad::on_screen();
+        info!("SWIPE: {} samples in key widths, {}", trace.len(), if on_screen { "over the keyboard on screen" } else { "no screen: shape only" });
         for (i, chunk) in trace.chunks(50).enumerate() {
-            info!("SWIPE trace {i}: {}", chunk.iter().map(|[x, y]| format!("{x:.1},{y:.1}")).collect::<Vec<_>>().join(" "));
+            info!("SWIPE trace {i}: {}", chunk.iter().map(|[x, y]| format!("{x:.2},{y:.2}")).collect::<Vec<_>>().join(" "));
         }
         let started = std::time::Instant::now();
         let mut guesses = [None; SWIPE_GUESSES];
-        swipe::Decoder::new(swipe::LEXICON).decode(&trace, &mut guesses);
+        let decoder = if on_screen { swipe::Decoder::on_screen(swipe::LEXICON) } else { swipe::Decoder::new(swipe::LEXICON) };
+        decoder.decode(&trace, &mut guesses);
         let words: Vec<&'static str> = guesses.iter().flatten().map(|guess| guess.word).collect();
         info!("SWIPE: {} in {} ms ({} samples)", guesses.iter().flatten().map(|g| format!("{} {:.1}", g.word, g.score)).collect::<Vec<_>>().join(", "),
               started.elapsed().as_millis(), trace.len());
         let Some(first) = words.first() else { return self.buzz_long(now) };
         self.remote.type_text(&format!("{first} "));
         crate::cardputer::note(format!("{first}    {}", words[1..].join("  ")));
+        crate::cardputer::pad::guesses(&words, 0);
         self.feedback(now, Feedback::Gesture);
         self.swiped = Some((words, 0, now + SWIPE_PICK));
     }
@@ -1014,6 +1032,7 @@ impl Controller<'_> {
         info!("SWIPE: next guess {word}");
         self.remote.type_text(&format!("{word} "));
         crate::cardputer::note(format!("{word}    guess {} of {}", *index + 1, words.len()));
+        crate::cardputer::pad::guesses(words, *index);
     }
 
     /// The palm's way now (`PALM_FRESH`), from the band's roll against this wrist's calibration.
