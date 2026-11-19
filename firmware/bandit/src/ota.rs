@@ -76,7 +76,7 @@ const QUEUE_BYTES: usize = 24 * 1024;
 /// whatever the chunk size.
 const QUEUE_LEN: usize = 96;
 /// The flash writer ends this long after the last write, with no update going on.
-const IDLE_EXIT: Duration = Duration::from_secs(30);
+const IDLE_EXIT: Duration = Duration::MAX;
 
 /// The connection handle the serial console's updates use: replies are logged, not notified.
 pub const SERIAL: u16 = u16::MAX;
@@ -84,7 +84,13 @@ pub const SERIAL: u16 = u16::MAX;
 impl Updater {
     /// `characteristic` is the Update characteristic, for replies.
     pub fn start(characteristic: Arc<Mutex<BLECharacteristic>>) -> Self {
-        Self { running: Arc::default(), queued: Arc::new(std::sync::atomic::AtomicUsize::new(0)), characteristic }
+        let updater = Self { running: Arc::default(), queued: Arc::new(std::sync::atomic::AtomicUsize::new(0)), characteristic };
+        // DIAG: the writer from boot, as before 0.23.2 (it never ends: IDLE_EXIT).
+        let (sender, receiver) = sync_channel(QUEUE_LEN);
+        let (slot, characteristic, queued) = (updater.running.clone(), updater.characteristic.clone(), updater.queued.clone());
+        crate::memory::spawn(c"ota", 8192, move || worker(receiver, characteristic, queued, slot)).expect("ota thread");
+        *updater.running.lock().unwrap() = Some(sender);
+        updater
     }
 
     /// Hands `message` to the flash writer, starting it for an update's beginning (anything else
