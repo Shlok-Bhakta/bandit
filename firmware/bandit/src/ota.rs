@@ -126,7 +126,10 @@ impl Updater {
 
     fn submit(&self, data: &[u8], handle: u16, wait: bool) {
         let message = match data {
-            [op @ (0x01 | 0x04), a, b, c, d] => Message::Begin { total: u32::from_le_bytes([*a, *b, *c, *d]), handle, dry: *op == 0x04 },
+            [op @ (0x01 | 0x04 | 0x05), a, b, c, d] => {
+                NO_WRITES.store(*op == 0x05, std::sync::atomic::Ordering::SeqCst);
+                Message::Begin { total: u32::from_le_bytes([*a, *b, *c, *d]), handle, dry: *op != 0x01 }
+            }
             [0x02, a, b, c, d, rest @ ..] if !rest.is_empty() => Message::Data { offset: u32::from_le_bytes([*a, *b, *c, *d]), bytes: rest.to_vec() },
             [0x03] => Message::Abort,
             _ => { warn!("UPDATE: unknown write ({} bytes)", data.len()); return; }
@@ -331,9 +334,12 @@ fn worker(receiver: Receiver<Message>, characteristic: Arc<Mutex<BLECharacterist
 /// from one on probation), so a new image can show its updates work before it confirms itself.
 const DRY_BASE: u32 = 2 * 1024 * 1024;
 const SECTOR: u32 = 4096;
+/// DIAG: a rehearsal (`05`) that writes nothing.
+static NO_WRITES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// `data` at `offset` into the image, written at the spare slot's far end (erased a sector ahead).
 fn rehearse(spare: *const sys::esp_partition_t, erased: &mut u32, offset: u32, data: &[u8]) -> i32 {
+    if NO_WRITES.load(std::sync::atomic::Ordering::SeqCst) { return 0; }
     let end = offset + data.len() as u32;
     while *erased < end {
         let rc = unsafe { sys::esp_partition_erase_range(spare, (DRY_BASE + *erased) as usize, SECTOR as usize) };
