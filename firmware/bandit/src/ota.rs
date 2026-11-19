@@ -272,7 +272,7 @@ fn worker(receiver: Receiver<Message>, characteristic: Arc<Mutex<BLECharacterist
                             }
                         }
                         let label = String::from_utf8_lossy(&current.header[16..64]).trim_end_matches('\0').to_string();
-                        info!("UPDATE: signature OK ({label}); writing the spare slot");
+                        info!("UPDATE: signature OK ({label}); writing the spare slot ({} B of the writer's stack never used)", crate::memory::own_stack_unused());
                     }
                 }
                 if !data.is_empty() {
