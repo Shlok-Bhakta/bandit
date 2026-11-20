@@ -331,7 +331,9 @@ struct MouseEditor: View {
                 .font(.caption).foregroundStyle(.secondary)
         }
         if parts.what.hasPrefix("scroll") {
-            Stepper("\(parts.steps ?? 4) wheel steps", value: Binding(get: { parts.steps ?? 4 }, set: { argument = $0 == 4 ? parts.what : "\(parts.what):\($0)" }), in: 1...20)
+            Stepper("\(parts.steps ?? 4) wheel steps", value: Binding(get: { parts.steps ?? 4 }, set: { argument = $0 == 4 ? parts.what : "\(parts.what):\($0)" }), in: 1...100)
+            Text("It glides, like a flicked trackpad: swipe again the same way to go further, the other way to turn round, and pinch to stop. On the dial it's the steps per 6° turned slowly; turning faster goes further. Firmware 0.24.6.")
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 }

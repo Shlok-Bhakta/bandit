@@ -312,6 +312,14 @@ pub struct Controller<'a> {
     pinch_use: PinchUse,
     /// Dial steps waiting out `DIAL_SETTLE` (+ clockwise), since when.
     dial_pending: Option<(i32, f64)>,
+    /// Smooth scrolling: swipes' glides and the dial bound to a scroll (scroll.rs).
+    scroller: crate::scroll::Scroller,
+    /// The same for a dial bound to a scroll: its steps (+ up) waiting out `DIAL_SETTLE`, since when.
+    scroll_pending: Option<(f64, f64)>,
+    /// The host and profile a glide is for (`Remote::generation`): it stops when they change.
+    scroll_for: u32,
+    /// The dial's scroll this pinch: degrees since its last tick, when that was, and steps sent.
+    scroll_tick: (f64, f64, f64),
     /// The app switcher holding ⌘ (or Alt) on a host, since when (`apps:` on a flick).
     switcher: Option<(u16, f64)>,
     /// Raw band events lately fired, for the band's repeats (`BAND_EVENT_REPEAT`).
@@ -356,7 +364,8 @@ impl<'a> Controller<'a> {
             menu: None, menu_closed: f64::NEG_INFINITY, quiet_off: false,
             hold_seen: f64::NEG_INFINITY, pointer: Pointer::default(), up: None,
             write_awake_until: f64::NEG_INFINITY, was_typing: false, burst: None, pointer_warm_until: f64::NEG_INFINITY, pointing: None, click_until: f64::NEG_INFINITY, arm_dial: false,
-            flicks: Flicks::default(), pinch_down: None, pinch_use: PinchUse::Open, dial_pending: None, switcher: None, band_fired: Vec::new(), band_seen: Default::default(),
+            flicks: Flicks::default(), pinch_down: None, pinch_use: PinchUse::Open, dial_pending: None,
+            scroller: Default::default(), scroll_pending: None, scroll_for: remote.generation(), scroll_tick: (0.0, f64::NEG_INFINITY, 0.0), switcher: None, band_fired: Vec::new(), band_seen: Default::default(),
         }
     }
 
@@ -465,7 +474,7 @@ impl<'a> Controller<'a> {
             },
             Do::Type(text) => self.remote.type_text(text),
             Do::Click(button) => self.remote.click(match button { Button::Left => buttons::LEFT, Button::Right => buttons::RIGHT, Button::Middle => buttons::MIDDLE, Button::Extra(n) => 1 << ((*n).clamp(4, 8) - 1) }),
-            Do::Scroll(steps) => { self.remote.mouse(0, 0, 0, *steps); }
+            Do::Scroll(steps) => self.scroller.glide(f64::from(*steps), now),
             Do::Profile(target) => if let Err(error) = match target {
                 // By id: a new set may have arrived since this one was read.
                 bandit_profiles::ProfileTarget::Index(index) => self.remote.set_profile_id(None, &set.profiles[*index].id),
@@ -643,12 +652,16 @@ impl<'a> Controller<'a> {
                             self.flicks = Flicks::default();
                             self.pinch_use = PinchUse::Open;
                             self.pinch_down = Some(now);
+                            // A pinch catches a glide, as a finger on a trackpad does.
+                            if self.scroller.gliding() { info!("SCROLL: glide caught by a pinch"); self.scroller.stop(); }
                         }
                     } else if released {
                         self.pinch_down = None;
                         self.end_switcher();
                         // A turn let go of before it settled is still a turn.
                         if let Some((steps, _)) = self.dial_pending.take() { self.dial(steps, now); }
+                        if let Some((steps, _)) = self.scroll_pending.take() { self.dial_scroll(steps, now); }
+                        self.end_dial_scroll(now);
                         self.pinch_use = PinchUse::Open;
                     }
                 }
@@ -764,12 +777,35 @@ impl<'a> Controller<'a> {
             Event::DialState(on) => {
                 info!("pinch dial {}", if on { "engaged" } else { "released" });
                 self.knob.reset();
+                if !on { self.end_dial_scroll(now); }
             }
             // A pointer profile: a pinch's turn moves the pointer (`point`), not the dial.
             Event::DialTurn(_) if self.menu.is_some() || active.as_ref().is_some_and(Active::points) => {}
             Event::DialTurn(delta) => {
                 // kinesis: on the left wrist the gyro-derived rotation is reversed.
                 let delta = if hand == Some(Hand::Left) { -delta } else { delta };
+                // Bound to a scroll: a smooth wheel, not steps (scroll.rs).
+                let gesture = if delta > 0.0 { Gesture::DialCw } else { Gesture::DialCcw };
+                if let Some(Do::Scroll(n)) = active.as_ref().and_then(|a| a.action(gesture)) {
+                    if let PinchUse::Flicked(_) = self.pinch_use { return; }
+                    let per_degree = f64::from(*n) / VolumeKnob::DETENT;
+                    let steps = self.scroller.turn(delta, per_degree, now);
+                    if steps == 0.0 { return; }
+                    if let Some(hold) = self.hold.as_mut() { hold.1 = true; }
+                    let flicks = active.as_ref().is_some_and(|a| a.profile().flicks(a.kind.host_kind()));
+                    if flicks && self.pinch_use == PinchUse::Open {
+                        self.scroll_pending.get_or_insert((0.0, now)).0 += steps;
+                    } else {
+                        self.dial_scroll(steps, now);
+                    }
+                    self.scroll_tick.0 += delta.abs();
+                    if self.scroll_tick.0 >= VolumeKnob::DETENT && now - self.scroll_tick.1 >= VolumeKnob::MIN_INTERVAL {
+                        self.scroll_tick.0 = 0.0;
+                        self.scroll_tick.1 = now;
+                        self.play(now, &[DIAL_TICK]);
+                    }
+                    return;
+                }
                 let step = self.knob.turn(delta, now);
                 if step == 0 { return; }
                 // A pinch that flicked: its turns are the flick's.
@@ -868,6 +904,19 @@ impl<'a> Controller<'a> {
                 self.dial(steps, now);
             }
         }
+        if let Some((steps, since)) = self.scroll_pending {
+            if now - since >= DIAL_SETTLE {
+                self.scroll_pending = None;
+                self.dial_scroll(steps, now);
+            }
+        }
+        let generation = self.remote.generation();
+        if generation != self.scroll_for {
+            self.scroll_for = generation;
+            self.scroller.stop();
+        }
+        self.scroller.take_test(now);
+        if let Some(wheel) = self.scroller.poll(now) { self.remote.mouse(0, 0, 0, wheel); }
         // A lost release would leave ⌥Space held: let go after a minute whatever happens.
         if let Some((handle, since)) = self.talking {
             if now - since > 60.0 {
@@ -1129,7 +1178,7 @@ impl Controller<'_> {
         flicks.last = Some((direction, now));
         if let Some(swing) = flicks.swing.as_mut() { swing.3 = true; }
         self.pinch_use = PinchUse::Flicked(now);
-        let dropped = self.dial_pending.take().map_or(0, |(steps, _)| steps);
+        let dropped = self.dial_pending.take().map_or(0, |(steps, _)| steps) + self.scroll_pending.take().map_or(0.0, |(steps, _)| steps) as i32;
         info!("FLICK: {} at {rate:.0}°/s; {dropped:+} dial step(s) dropped", direction.name());
         // A pinch that flicked isn't index.hold when it lets go.
         if let Some(hold) = self.hold.as_mut() { hold.1 = true; }
@@ -1251,6 +1300,21 @@ impl Controller<'_> {
         let palmed = gesture.with_palm(facing).filter(|g| active.action(*g).is_some());
         info!("PALM: {} at {roll:.0}° is {}{}", gesture.name(), facing.key(), if palmed.is_some() { "" } else { " (unbound: the plain gesture)" });
         palmed.unwrap_or(gesture)
+    }
+
+    /// Wheel steps (+ up) from the dial bound to a scroll: the pinch is the dial's from now on.
+    fn dial_scroll(&mut self, steps: f64, now: f64) {
+        self.pinch_use = PinchUse::Dial;
+        self.last_use = now;
+        self.scroll_tick.2 += steps;
+        self.scroller.add(steps);
+    }
+
+    /// The pinch let go of the dial: a fast turn glides on, and the scroll is logged.
+    fn end_dial_scroll(&mut self, now: f64) {
+        if self.scroll_tick.2 != 0.0 { info!("SCROLL: dial {:+.0} steps", self.scroll_tick.2); }
+        self.scroll_tick = (0.0, f64::NEG_INFINITY, 0.0);
+        self.scroller.let_go(now);
     }
 
     /// Dial steps (+ clockwise) as dial.cw or dial.ccw: the pinch is the dial's from now on.

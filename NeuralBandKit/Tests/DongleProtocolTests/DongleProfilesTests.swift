@@ -212,7 +212,7 @@ enum ProfileVectors {
         #expect(try parse("mouse:point") == .point)
         #expect(throws: ProfileError("x", "unknown call action \"hold\" (call:answer, call:end, call:toggle)")) { try parse("call:hold") }
         #expect(throws: ProfileError("x", "unknown mouse action \"wave\" (click, rightClick, middleClick, button4–button8, scrollUp[:n], scrollDown[:n], point)")) { try parse("mouse:wave") }
-        for bad in ["mouse:point:2", "profile:up", "mouse:click:3", "mouse:button3", "mouse:button9", "mouse:button4:2", "mouse:scrollUp:21", "type:", "type:héllo", "profile:c", "host:fridge", "media:loud", "Menu", "menu:x"] {
+        for bad in ["mouse:point:2", "profile:up", "mouse:click:3", "mouse:button3", "mouse:button9", "mouse:button4:2", "mouse:scrollUp:101", "type:", "type:héllo", "profile:c", "host:fridge", "media:loud", "Menu", "menu:x"] {
             #expect(throws: ProfileError.self, "\(bad)") { try parse(bad) }
         }
         let error = try #require(ProfileFormat.validate(Data(#"{"format":"bandit-profiles","version":1,"profiles":[{"id":"a","name":"A","gestures":{"swipe.up":7}}]}"#.utf8)))

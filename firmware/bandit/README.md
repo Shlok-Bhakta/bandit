@@ -246,6 +246,14 @@ and `tv`, which do what the modes below always did.
   6° a step (was 9°), steps up to ~16 a second, and a fast turn keeps its steps. Motion stays on
   45 s after a pinch in a profile with the dial or flicks (10 s in a pointer profile), so a turn
   doesn't wait ~0.8 s for it to start.
+- **Smooth scrolling (v0.24.6):** `mouse:scrollUp/Down:<n>` (now 1–100) glides like a flicked
+  trackpad instead of one wheel report: its first step at once, the rest decaying over ~0.25 s
+  (`src/scroll.rs`). A swipe the same way while it glides adds on, so two or three swipes go a long
+  way; one the other way turns it round, and a pinch stops it. The dial bound to a scroll is a
+  free-spinning wheel instead of 6° steps: n steps per 6° turned slowly, up to 8× more per degree
+  the faster it turns, and a turn let go faster than 120°/s glides on. Page Up/Down went to the
+  focused text box in apps like Copilot; the wheel scrolls what the pointer is over. An iPhone takes
+  it with AssistiveTouch on. `scroll …` on the serial port tunes it (CONTROL.md).
 - **Modes (v0.17.0):** profiles stack like modes. `profile:back` returns to the profile this one
   was entered from (home if none; at home it buzzes home again), `profile:home` goes straight
   home (the host's start profile), and `profile:app` goes up into the profile of the computer's

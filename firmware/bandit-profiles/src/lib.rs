@@ -486,7 +486,7 @@ pub enum Action {
     /// Typed text (ASCII, US layout).
     Type(String),
     Click(Button),
-    /// Wheel steps, up positive.
+    /// Wheel steps, up positive: a glide (bandit's scroll.rs), or on the dial, steps per 6° turned.
     Scroll(i8),
     Profile(ProfileTarget),
     Host(HostTarget),
@@ -995,7 +995,7 @@ pub fn parse_action_in(text: &str, names: &Names, path: &str) -> Result<Action, 
         "mouse" => {
             let (what, count) = arg.split_once(':').unwrap_or((arg, ""));
             let steps = if count.is_empty() { 4 } else {
-                count.parse::<i8>().ok().filter(|n| (1..=20).contains(n)).ok_or_else(|| fail("scroll steps are 1–20".into()))?
+                count.parse::<i8>().ok().filter(|n| (1..=100).contains(n)).ok_or_else(|| fail("scroll steps are 1–100".into()))?
             };
             match what {
                 "click" if count.is_empty() => Action::Click(Button::Left),

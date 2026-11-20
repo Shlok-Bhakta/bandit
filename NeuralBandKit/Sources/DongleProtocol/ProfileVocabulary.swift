@@ -160,7 +160,7 @@ extension ProfileFormat {
         ("type:<text>", "Types 1–64 printable ASCII characters (US layout)"),
         ("mouse:click · rightClick · middleClick", "Mouse buttons (computers; an iPhone with AssistiveTouch on)"),
         ("mouse:button4 … button8", "Extra mouse buttons. A computer: 4 back, 5 forward. An iPhone: AssistiveTouch gives each one an action, like Home, App Switcher, Control Center, Screenshot or a Shortcut. Firmware 0.16"),
-        ("mouse:scrollUp · scrollDown, optionally :<1–20>", "Wheel steps (default 4)"),
+        ("mouse:scrollUp · scrollDown, optionally :<1–100>", "Wheel steps (default 4), gliding like a flicked trackpad; a swipe again adds on. On the dial: steps per 6° turned slowly, more the faster it turns"),
         ("mouse:point", "middle.hold only: the air mouse while the finger is held (turn the forearm to move it). Index taps in the next 3 s click where it stopped. Computers; an iPhone with AssistiveTouch on. Firmware 0.17"),
         ("profile:<id> · profile:next · profile:previous", "Switch this host's profile. To an id goes up a level (back remembers where from); next and previous move sideways, skipping profiles it can't use"),
         ("profile:back · profile:home · profile:app", "Modes (firmware 0.17): back down to where this profile was entered from (home if none; at home, home's buzz again); straight home (the start profile); up into the profile listing the computer's app in front"),

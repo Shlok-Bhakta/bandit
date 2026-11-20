@@ -673,7 +673,7 @@ extension ProfileFormat {
             let (what, count) = splitOnce(arg, UInt8(ascii: ":")) ?? (arg, "")
             var steps = 4
             if !count.isEmpty {
-                guard let n = Int8(count), (1...20).contains(n) else { throw fail("scroll steps are 1–20") }
+                guard let n = Int8(count), (1...100).contains(n) else { throw fail("scroll steps are 1–100") }
                 steps = Int(n)
             }
             switch what {

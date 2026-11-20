@@ -63,6 +63,7 @@ Compact JSON, always at most 512 bytes. With many hosts it sheds, in order: host
 | `profiles reset` | Back to the built-in profiles |
 | `profiles show` | (0.12.1) The set it runs, as the file it was sent as, in log lines: `PROFILES: show begin <bytes> <sha8> [builtin]`, `PROFILES: show data <offset> <base64>`… (150 bytes each), `PROFILES: show end` |
 | `mouse speed <1-10>` / `mouse flipx [on\|off]` / `mouse flipy [on\|off]` / `mouse type [on\|off]` | Air mouse settings (no on/off: toggle) |
+| `scroll` / `scroll glide <0.05-2>` / `scroll accel <10-1000>` / `scroll throw <0-2>` / `scroll <±steps>` | Smooth scrolling's tuning until a reboot (a glide's time constant in s, the dial's speed in °/s that doubles its steps per degree, how much of a let-go turn glides on), or a test glide (+ up) on the active host |
 | `pair phone` / `pair mac` / `pair windows` / `pair linux` / `pair tv` (`pair computer` = `pair mac`) | Open a 120 s window: the next new device to pair becomes that kind |
 | `kind <h> mac\|windows\|linux\|tv` | Say what a connected computer or TV is (a phone ↔ the rest needs pairing again: hosts cache their report map) |
 | `pair close` | Close the window |

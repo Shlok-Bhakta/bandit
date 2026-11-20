@@ -785,6 +785,7 @@ pub fn run(remote: &Remote, line: &str, from: Option<u16>) {
             }
             remote.set_mouse_settings(settings);
         }
+        "scroll" => crate::scroll::command(rest),
         "pair" => match (rest, Kind::from_word(rest)) {
             ("close", _) => remote.open_pairing(None),
             (_, Some(kind)) => remote.open_pairing(Some(kind)),

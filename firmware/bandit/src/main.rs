@@ -19,6 +19,7 @@ mod ota;
 mod profiles;
 mod queue;
 mod remote;
+mod scroll;
 
 use std::io::BufRead;
 use std::time::{Duration, Instant};
