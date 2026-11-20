@@ -254,6 +254,13 @@ and `tv`, which do what the modes below always did.
   the faster it turns, and a turn let go faster than 120°/s glides on. Page Up/Down went to the
   focused text box in apps like Copilot; the wheel scrolls what the pointer is over. An iPhone takes
   it with AssistiveTouch on. `scroll …` on the serial port tunes it (CONTROL.md).
+- **Room for twice the profiles (v0.24.7):** the set is stored LZ4-compressed (`src/profiles.rs`:
+  "Work apps", 4915 bytes, packs to 1875), so a set may be 12 KB (was 6 KB, held there by NVS's
+  24 KB, which also keeps the owner key and the pairings, and a save writes the new copy before the
+  old one goes). Uploads, `profiles show` and the hash are still the JSON text; a set stored by older
+  firmware still reads. Firmware older than 0.24.7 can't read a packed set (it runs the built-in one
+  until the set is sent again). lz4_flex is vendored without its hash table's `#[repr(align(64))]`,
+  which `make build`'s stack check refused (the update crash's flaw, below).
 - **Modes (v0.17.0):** profiles stack like modes. `profile:back` returns to the profile this one
   was entered from (home if none; at home it buzzes home again), `profile:home` goes straight
   home (the host's start profile), and `profile:app` goes up into the profile of the computer's

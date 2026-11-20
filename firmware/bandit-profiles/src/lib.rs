@@ -17,7 +17,7 @@ pub const FORMAT: &str = "bandit-profiles";
 pub const LEGACY_FORMAT: &str = "np-profiles";
 pub const VERSION: u64 = 1;
 /// The largest file the dongle keeps (it lives in NVS beside the Bluetooth bonds), minified.
-pub const MAX_BYTES: usize = 6144;
+pub const MAX_BYTES: usize = 12288;
 /// The deepest a file may nest (arrays and objects): real ones are 5 deep. Each level is stack
 /// for the parser, and on the dongle 120 levels ran its worker's 24 KB out.
 pub const MAX_DEPTH: usize = 12;

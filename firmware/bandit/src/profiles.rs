@@ -2,6 +2,10 @@
 //! kept in NVS. `profiles begin|data|commit|reset` over the control service replace it, and
 //! `profiles show` logs it back; they run in order on one worker (`enqueue`), unlike other
 //! commands, which each get a thread of their own.
+//!
+//! Stored LZ4-compressed since 0.24.6 (a set packs to about a third): NVS's 24 KB also holds the
+//! owner key and the pairings, and a save writes the new copy before the old one goes, which held
+//! sets to 6 KB. Sets stored as plain text by older firmware still read.
 
 use crate::queue::{sync_channel, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -15,6 +19,27 @@ use sha2::{Digest, Sha256};
 use crate::remote::Remote;
 
 const NVS_KEY: &str = "profiles";
+/// A packed set: this, the text's length (u32, little-endian), then its LZ4 block.
+const PACKED: &[u8; 4] = b"LZ4\x01";
+
+fn pack(text: &[u8]) -> Vec<u8> {
+    [PACKED.as_slice(), &(text.len() as u32).to_le_bytes(), &lz4_flex::block::compress(text)].concat()
+}
+
+/// The text of a stored set, packed or (older firmware's) plain.
+fn unpack(stored: Vec<u8>) -> Option<Vec<u8>> {
+    let Some(rest) = stored.strip_prefix(PACKED) else { return Some(stored) };
+    let len = u32::from_le_bytes(rest.get(..4)?.try_into().ok()?) as usize;
+    if len > MAX_BYTES { return None; }
+    lz4_flex::block::decompress(&rest[4..], len).ok().filter(|text| text.len() == len)
+}
+
+/// NVS's entries (32 bytes each): used, and all of them.
+fn nvs_entries() -> (usize, usize) {
+    let mut stats = esp_idf_svc::sys::nvs_stats_t::default();
+    unsafe { esp_idf_svc::sys::nvs_get_stats(std::ptr::null(), &mut stats) };
+    (stats.used_entries, stats.total_entries)
+}
 
 struct Current {
     set: Arc<ProfileSet>,
@@ -44,13 +69,15 @@ impl Upload {
     fn missing(&self) -> usize { (0..self.bytes.len()).filter(|i| self.filled[i / 32] & (1 << (i % 32)) == 0).count() }
 }
 
-/// The stored file, read straight into a buffer its size.
+/// The stored file's text, read straight into a buffer its size.
 fn stored(nvs: &EspNvs<NvsDefault>) -> Option<Vec<u8>> {
     let len = nvs.blob_len(NVS_KEY).ok().flatten()?;
     let mut bytes = vec![0u8; len];
     let read = nvs.get_blob(NVS_KEY, &mut bytes).ok().flatten()?.len();
     bytes.truncate(read);
-    Some(bytes)
+    let text = unpack(bytes);
+    if text.is_none() { warn!("PROFILES: the stored set doesn't unpack"); }
+    text
 }
 
 /// Keeps what the worker needs: `profiles …` commands run one at a time, in the order they arrive
@@ -104,7 +131,8 @@ fn sha8(bytes: &[u8]) -> String { Sha256::digest(bytes)[..4].iter().map(|b| form
 pub fn load(nvs: &EspNvs<NvsDefault>) {
     let current = match stored(nvs).map(|bytes| (ProfileSet::parse(&String::from_utf8_lossy(&bytes)), sha8(&bytes))) {
         Some((Ok(set), hash)) => {
-            info!("PROFILES: \"{}\" ({} profiles, {hash})", set.name, set.profiles.len());
+            let (used, total) = nvs_entries();
+            info!("PROFILES: \"{}\" ({} profiles, {hash}; NVS {used} of {total} entries used)", set.name, set.profiles.len());
             Current { set: Arc::new(set), hash }
         }
         Some((Err(error), _)) => {
@@ -193,10 +221,13 @@ fn commit(remote: &Remote, nvs: &Mutex<EspNvs<NvsDefault>>) {
     if hash != upload.sha8 { return refuse(format!("the bytes hash to {hash}, not {}", upload.sha8)); }
     let text = match String::from_utf8(upload.bytes) { Ok(text) => text, Err(_) => return refuse("not UTF-8".into()) };
     let set = match ProfileSet::parse(&text) { Ok(set) => set, Err(error) => return refuse(error.to_string()) };
-    if let Err(error) = nvs.lock().unwrap().set_blob(NVS_KEY, text.as_bytes()) {
+    let packed = pack(text.as_bytes());
+    if let Err(error) = nvs.lock().unwrap().set_blob(NVS_KEY, &packed) {
         return refuse(format!("couldn't save it ({error})"));
     }
-    info!("PROFILES: saved \"{}\" ({} profiles, {} bytes, {hash})", set.name, set.profiles.len(), text.len());
+    let (used, total) = nvs_entries();
+    info!("PROFILES: saved \"{}\" ({} profiles, {} bytes, {hash}; {} packed, NVS {used} of {total} entries used)",
+          set.name, set.profiles.len(), text.len(), packed.len());
     *CURRENT.write().unwrap() = Some(Current { set: Arc::new(set), hash });
     *ERROR.lock().unwrap() = None;
     remote.profiles_changed();

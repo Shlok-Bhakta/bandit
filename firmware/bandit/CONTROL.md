@@ -57,7 +57,7 @@ Compact JSON, always at most 512 bytes. With many hosts it sheds, in order: host
 | `lab on` / `lab off` | (0.15) The gesture lab: every band gesture message is logged in full (`LAB fields <finger> <action> <derived>: …`) and every pinch's wrist swings (`LAB flick <dir> <peak °/s>` when it flicked, `LAB swing <dir> <peak>` when it didn't), with wrist motion on during pinches. Off by itself after 10 minutes. Every message is always logged briefly as `gesture #<n>: <finger> <action> <derived>` |
 | `app [bundle id]` | From a computer's helper (bandit-mac, 0.12): the app now in front on the computer that wrote it. A profile whose `apps` lists it becomes that computer's profile; another app (or none) brings back the one it had before. Not saved |
 | `mode <id>` | Before 0.11 the computer mode; now the same as `profile <id>` (`mode mouse` means write) |
-| `profiles begin <bytes> <sha8>` | Start sending a profile set: its length (≤ 6144, minified) and the first 8 hex digits of its SHA-256 |
+| `profiles begin <bytes> <sha8>` | Start sending a profile set: its length (≤ 12288 since 0.24.7, 6144 before; minified) and the first 8 hex digits of its SHA-256 |
 | `profiles data <offset> <base64>` | A chunk of it (≤ 150 bytes a chunk keeps the command under 240 bytes). Order doesn't matter |
 | `profiles commit` | Check the length, hash and file, save it and apply it to every host. Success: `ph` becomes the hash; refused: `pe` says why |
 | `profiles reset` | Back to the built-in profiles |

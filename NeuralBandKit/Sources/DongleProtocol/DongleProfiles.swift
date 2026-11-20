@@ -11,7 +11,7 @@ public enum ProfileFormat {
     public static let legacyFormat = "np-profiles"
     public static let version: Int64 = 1
     /// The largest file the dongle keeps, minified.
-    public static let maxBytes = 6144
+    public static let maxBytes = 12288
     /// The deepest a file may nest (arrays and objects; a real one is 5): the dongle refuses
     /// deeper ones before parsing, whose recursion would run out its stack.
     public static let maxDepth = 12

@@ -1,6 +1,6 @@
 [package]
 name = "bandit"
-version = "0.24.6"
+version = "0.24.7"
 edition = "2021"
 description = "Meta Neural Band dongle: connects to the band with its owner key (band-core) and exposes it as system input"
 license = "MIT"
@@ -45,6 +45,8 @@ opt-level = "z"
 log = "0.4"
 anyhow = "1"
 base64 = "0.22"
+# Profile sets stored compressed (src/profiles.rs).
+lz4_flex = { version = "0.11", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
 sha2 = { version = "0.10", features = ["force-soft-compact"] }
 p256 = { version = "0.13", features = ["ecdsa"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
@@ -66,5 +68,7 @@ embuild = "0.33"
 
 # esp32-nimble 0.13.0 with one hook added (BLEClient::on_conn_update_request): the band's own
 # requests for other link parameters are answered by bandit, not accepted as asked.
+# lz4_flex 0.11.7 without its hash table's #[repr(align(64))] (a stack realigned without movsp).
 [patch.crates-io]
 esp32-nimble = { path = "vendor/esp32-nimble" }
+lz4_flex = { path = "vendor/lz4_flex" }

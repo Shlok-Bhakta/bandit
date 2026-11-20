@@ -90,8 +90,8 @@ The app may add its own fields, like `description` or `symbol` (an SF Symbol). T
 them, but they count towards the size limit. `color` (`#rrggbb`) is the app's too, and the
 Cardputer's screen and LED show the profile in it (firmware 0.18; anything else there is ignored).
 
-**Size:** at most **6144 bytes** once minified, nested at most 12 deep (a file is 5). Five
-profiles take about 2.5 KB.
+**Size:** at most **12288 bytes** once minified (bandit 0.24.7, which stores it compressed; 6144
+before), nested at most 12 deep (a file is 5). Five profiles take about 2.5 KB.
 
 ## Gestures
 
