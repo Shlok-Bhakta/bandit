@@ -181,7 +181,11 @@ reply (`band-core: battery reply: …`).
 
 Worn and in use it draws about 1–2 mA more (kiwi's logs: 9–10 mA), so a charge (~140 mAh) lasts 14–15 h.
 In standby the band streams nothing bandit uses (`host requested standby mode` in its own log), so
-`power nap` is off until a gesture is found that brings it back.
+`power nap` is off until a gesture is found that brings it back. The skipped events are the band's
+own choice: its link layer (`mconn`) has an RX throughput mode, fast (none skipped) or slow (4),
+and goes slow about 28 s after a connection. Waking from standby claims a "throughput lease" that
+nothing releases, so it stays fast (and asks for none skipped after every update of ours) until it
+reconnects.
 
 ## Profiles (v0.11)
 
