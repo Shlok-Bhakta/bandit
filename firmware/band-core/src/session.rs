@@ -289,6 +289,8 @@ pub struct BandSession {
     /// bandit: `HANDWRITING_OFF_FIELDS` as the band's config read reported them
     /// (absent: 0), to restore when handwriting stops. None before the config read.
     standby_config: Option<Vec<(u32, u64)>>,
+    /// bandit: the config read after [`BandSession::probe_config`]'s write goes to the log.
+    config_dump: bool,
     /// bandit: the last battery answer's detail ([`Self::battery_detail`]).
     battery_detail: Option<BatteryDetail>,
     /// Debug: the band's own handwriting ([`BandSession::set_band_handwriting`]), and what it sent.
@@ -392,6 +394,7 @@ impl BandSession {
             motion_managed: false,
             motion_fields: None,
             standby_config: None,
+            config_dump: false,
             battery_detail: None,
             band_handwriting: None,
         }
@@ -1301,9 +1304,10 @@ impl BandSession {
         if request.probe {
             self.note(format!("probe: config write answer: {}", fields.describe_nested(0)));
             outgoing.extend(self.request_hand(None, true, time)?);
+            self.config_dump = true;
             return Ok(Vec::new());
         }
-        if self.probing() && request.reading {
+        if (self.probing() || std::mem::take(&mut self.config_dump)) && request.reading {
             // Every setting the band reports, to find ones beyond the hand (a model choice?).
             self.note(format!("probe: band config: {}", fields.describe_nested(0)));
         }

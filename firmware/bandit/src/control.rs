@@ -41,9 +41,13 @@ pub fn serial_update(line: &str) {
     let Some(updater) = UPDATER.get() else { return warn!("UPDATE: not ready") };
     let (encoded, check) = line.rsplit_once(' ').unwrap_or((line, ""));
     let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(encoded) else { return };
+    // The check is the digest's first 4 bytes in hex, compared as a number (no allocations). Some
+    // builds crash here in every update, over USB or the UART alike (0.23.4, 0.23.9-22, 83fe48f7):
+    // a call returns with the wrong register window (core dumps), so a stale pointer is freed or
+    // a0 is 0. Which builds is a matter of layout; cause not found. Test each by updating itself.
     let digest = sha2::Sha256::digest(&bytes);
-    let expected: String = digest[..4].iter().map(|b| format!("{b:02x}")).collect();
-    if check == expected { updater.write_blocking(&bytes) }
+    let expected = u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]);
+    if check.len() == 8 && u32::from_str_radix(check, 16).ok() == Some(expected) { updater.write_blocking(&bytes) }
 }
 pub fn paused() -> bool { PAUSED.load(Ordering::SeqCst) }
 
@@ -65,8 +69,11 @@ impl BandLink {
 }
 
 impl Drop for BandLink {
-    fn drop(&mut self) { BAND_LINK.store(NO_LINK, Ordering::Relaxed); }
+    fn drop(&mut self) { BAND_LINK.store(NO_LINK, Ordering::Relaxed); BAND_LIVE.store(false, Ordering::Relaxed); }
 }
+
+/// The band's session is live on `BAND_LINK` (set by the band's task).
+pub static BAND_LIVE: AtomicBool = AtomicBool::new(false);
 
 /// How strongly connection `handle`'s last packet arrived, in dBm.
 pub fn rssi(handle: u16) -> Option<i8> {
@@ -75,6 +82,72 @@ pub fn rssi(handle: u16) -> Option<i8> {
 }
 
 pub fn band_rssi() -> Option<i8> { rssi(BAND_LINK.load(Ordering::Relaxed)) }
+
+/// How the band's own requests for fewer skipped events than `LINK_LATENCY` are answered
+/// (`power hold ours|decline|off`): with `LINK_LATENCY` (the default), declined, or as asked. Coming
+/// back from standby the band asks for none after every update of ours, at once.
+pub static LINK_HOLD: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(HOLD_OURS);
+pub const HOLD_AS_ASKED: u8 = 0;
+pub const HOLD_OURS: u8 = 1;
+pub const HOLD_DECLINE: u8 = 2;
+
+/// The answer to the band's request for other link parameters (on the Bluetooth host's task:
+/// nothing formatted here). False declines it.
+pub fn answer_band_link(peer: &esp_idf_svc::sys::ble_gap_upd_params, ours: &mut esp_idf_svc::sys::ble_gap_upd_params) -> bool {
+    let want = LINK_LATENCY.load(Ordering::Relaxed);
+    // While the session is set up, the band's round trips want every event.
+    let mode = if peer.latency < want && BAND_LIVE.load(Ordering::Relaxed) { LINK_HOLD.load(Ordering::Relaxed) } else { HOLD_AS_ASKED };
+    if mode == HOLD_OURS {
+        ours.latency = want;
+        ours.supervision_timeout = ours.supervision_timeout.max(((want + 1) * peer.itvl_max / 8 * 6).min(3200));
+    }
+    note_link(LinkNote::Asked { itvl_min: peer.itvl_min, itvl_max: peer.itvl_max, latency: peer.latency,
+                                timeout: peer.supervision_timeout, answer: mode });
+    mode != HOLD_DECLINE
+}
+static mut LINK_LISTENER: esp_idf_svc::sys::ble_gap_event_listener = unsafe { core::mem::zeroed() };
+static LINK_LISTENING: std::sync::Once = std::sync::Once::new();
+
+/// Logs what came of each update of the band's link.
+pub fn watch_band_link() {
+    LINK_LISTENING.call_once(|| unsafe {
+        let rc = esp_idf_svc::sys::ble_gap_event_listener_register(core::ptr::addr_of_mut!(LINK_LISTENER), Some(on_link_event), core::ptr::null_mut());
+        if rc != 0 { warn!("band link: couldn't listen for its updates (rc {rc})"); }
+    });
+}
+
+/// What the listener saw, for the band's task to log: it runs on the Bluetooth host's task, whose
+/// stack (~1 KB spare) can't format a line.
+#[derive(Clone, Copy)]
+pub enum LinkNote {
+    /// `answer`: `HOLD_AS_ASKED`, `HOLD_OURS` or `HOLD_DECLINE`.
+    Asked { itvl_min: u16, itvl_max: u16, latency: u16, timeout: u16, answer: u8 },
+    Updated { status: i32 },
+}
+static LINK_NOTES: std::sync::Mutex<[Option<LinkNote>; 4]> = std::sync::Mutex::new([None; 4]);
+fn note_link(note: LinkNote) {
+    if let Ok(mut notes) = LINK_NOTES.try_lock() {
+        if let Some(slot) = notes.iter_mut().find(|slot| slot.is_none()) { *slot = Some(note); }
+    }
+}
+/// The listener's notes since the last call, oldest first.
+pub fn take_link_notes() -> Vec<LinkNote> {
+    LINK_NOTES.lock().unwrap().iter_mut().filter_map(Option::take).collect()
+}
+
+unsafe extern "C" fn on_link_event(event: *mut esp_idf_svc::sys::ble_gap_event, _: *mut core::ffi::c_void) -> i32 {
+    use esp_idf_svc::sys::BLE_GAP_EVENT_CONN_UPDATE;
+    let event = unsafe { &mut *event };
+    let band = BAND_LINK.load(Ordering::Relaxed);
+    match event.type_ as u32 {
+        BLE_GAP_EVENT_CONN_UPDATE => {
+            let update = unsafe { &event.__bindgen_anon_1.conn_update };
+            if update.conn_handle == band { note_link(LinkNote::Updated { status: update.status }); }
+        }
+        _ => {}
+    }
+    0
+}
 
 /// Power experiments (`power motion|writing on|auto`): keep the band's wrist motion or its
 /// handwriting model on regardless of gestures, to measure what they cost. Not saved.
@@ -141,6 +214,48 @@ pub fn calibrate_palm(up: bool) -> String {
 /// The experiment's choice of motion stream (`power fields 6|8|all`): 0 both, else that field.
 pub static MOTION_FIELD: AtomicU32 = AtomicU32::new(0);
 pub static FORCE_WRITING: AtomicBool = AtomicBool::new(false);
+/// A forced state goes back to auto at this uptime (s): one left on drained the band from 56% to
+/// empty overnight (motion, 15 mA against 9). `power motion on <minutes>`, 15 by default.
+pub static FORCE_UNTIL: AtomicU32 = AtomicU32::new(0);
+const FORCE_MINUTES: u32 = 15;
+/// Call often: puts forced states back to auto once their time is up.
+pub fn expire_forced() {
+    let until = FORCE_UNTIL.load(Ordering::Relaxed);
+    if until == 0 || uptime_seconds() < until { return; }
+    FORCE_UNTIL.store(0, Ordering::Relaxed);
+    if FORCE_MOTION.swap(false, Ordering::SeqCst) | FORCE_WRITING.swap(false, Ordering::SeqCst) {
+        info!("POWER: forced state over, back to auto");
+    }
+}
+
+/// The connection events the band may skip while it has nothing to send (`power latency <n>`):
+/// it still sends a gesture at the next event, but the dongle's messages (buzzes) wait up to
+/// n + 1 events of 15 ms for it. Not saved.
+pub static LINK_LATENCY: AtomicU16 = AtomicU16::new(4);
+/// The interval asked for with it (`power interval <min> <max>`, 1.25 ms units; 0 0: the default).
+pub static LINK_INTERVAL: AtomicU32 = AtomicU32::new(0);
+
+/// `band config [hex]`: a `ConfigReq` body written as is (none: just read), then the band's whole
+/// config read back into the log. The band keeps some settings over reconnects: put them back.
+static PROBE_CONFIG: std::sync::Mutex<Option<Vec<u8>>> = std::sync::Mutex::new(None);
+pub fn take_probe_config() -> Option<Vec<u8>> { PROBE_CONFIG.lock().unwrap().take() }
+/// `band nap` / `band wake`: standby now, or active again (for the next poll).
+static NAP_REQUEST: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
+pub fn take_nap_request() -> Option<bool> { NAP_REQUEST.lock().unwrap().take() }
+/// `power nap <minutes>`: standby after that long with nothing used (0: never). Not saved yet.
+static NAP_MINUTES: AtomicU32 = AtomicU32::new(0);
+pub fn nap_minutes() -> u32 { NAP_MINUTES.load(Ordering::Relaxed) }
+/// `band probe <flag,flag…>` (none: off): extra stream flags the next connection asks for, with
+/// everything unknown the band sends logged (its own log lines, with some). `band pause` and
+/// `band resume` reconnect. Not saved.
+static PROBE_FLAGS: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+pub fn probe_flags() -> Vec<u32> { PROBE_FLAGS.lock().unwrap().clone() }
+
+fn parse_hex(text: &str) -> Option<Vec<u8>> {
+    let digits: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    if digits.len() % 2 != 0 { return None; }
+    (0..digits.len()).step_by(2).map(|i| u8::from_str_radix(&digits[i..i + 2], 16).ok()).collect()
+}
 
 // ---- the band, as the status reports it ----
 
@@ -688,7 +803,17 @@ pub fn run(remote: &Remote, line: &str, from: Option<u16>) {
         "band" => match rest {
             "pause" => { PAUSED.store(true, Ordering::SeqCst); info!("CONTROL: band link paused (released for the phone app)"); }
             "resume" => { PAUSED.store(false, Ordering::SeqCst); info!("CONTROL: band link resumed"); }
-            _ => warn!("CONTROL: band pause | band resume"),
+            "nap" | "wake" => *NAP_REQUEST.lock().unwrap() = Some(rest == "nap"),
+            _ if rest == "probe" || rest.starts_with("probe ") => {
+                let flags: Vec<u32> = rest["probe".len()..].split([',', ' ']).filter_map(|f| f.trim().parse().ok()).collect();
+                info!("CONTROL: the next band connection asks for stream flags {flags:?} too");
+                *PROBE_FLAGS.lock().unwrap() = flags;
+            }
+            _ if rest == "config" || rest.starts_with("config ") => match parse_hex(&rest["config".len()..]) {
+                Some(body) => { info!("CONTROL: band config {}", if body.is_empty() { "read".to_string() } else { format!("write {} B", body.len()) }); *PROBE_CONFIG.lock().unwrap() = Some(body); }
+                None => warn!("CONTROL: band config [hex]"),
+            },
+            _ => warn!("CONTROL: band pause | band resume | band nap | band wake | band config [hex] | band probe [flags]"),
         },
         "key" => {
             let action = match rest {
@@ -730,13 +855,41 @@ pub fn run(remote: &Remote, line: &str, from: Option<u16>) {
             MOTION_FIELD.store(field, Ordering::Relaxed);
             info!("POWER: motion asks for {}", if field == 0 { "both fields".to_string() } else { format!("field {field} only") });
         }
+        "power" if rest.starts_with("interval") => {
+            let mut units = rest["interval".len()..].split_whitespace().filter_map(|u| u.parse::<u16>().ok());
+            let (min, max) = (units.next().unwrap_or(0), units.next().unwrap_or(0));
+            LINK_INTERVAL.store(u32::from(min) << 16 | u32::from(max.max(min)), Ordering::Relaxed);
+            info!("POWER: link interval asked for: {}", if min == 0 { "the default".to_string() } else { format!("{:.2}-{:.2} ms", f32::from(min) * 1.25, f32::from(max.max(min)) * 1.25) });
+        }
+        "power" if rest.starts_with("nap") => {
+            let minutes = rest["nap".len()..].trim().parse::<u32>().unwrap_or(0).min(240);
+            NAP_MINUTES.store(minutes, Ordering::Relaxed);
+            info!("POWER: {}", if minutes == 0 { "the band never naps".to_string() } else { format!("the band naps after {minutes} min unused") });
+        }
+        "power" if rest.starts_with("hold") => {
+            let (mode, what) = match rest["hold".len()..].trim() {
+                "decline" => (HOLD_DECLINE, "declined"),
+                "off" => (HOLD_AS_ASKED, "taken as asked"),
+                _ => (HOLD_OURS, "answered with ours"),
+            };
+            LINK_HOLD.store(mode, Ordering::Relaxed);
+            info!("POWER: the band's requests for fewer skipped events are {what}");
+        }
+        "power" if rest.starts_with("latency") => {
+            let latency = rest["latency".len()..].trim().parse::<u16>().unwrap_or(4).min(30);
+            LINK_LATENCY.store(latency, Ordering::Relaxed);
+            info!("POWER: the band may skip up to {latency} connection events");
+        }
         "power" => {
-            let flag = match rest.split_whitespace().next() { Some("motion") => &FORCE_MOTION, Some("writing") => &FORCE_WRITING, _ => {
-                warn!("CONTROL: power motion|writing on|auto"); return;
+            let mut words = rest.split_whitespace();
+            let flag = match words.next() { Some("motion") => &FORCE_MOTION, Some("writing") => &FORCE_WRITING, _ => {
+                warn!("CONTROL: power motion|writing on [minutes]|auto"); return;
             } };
-            let on = rest.ends_with(" on");
+            let on = words.next() == Some("on");
+            let minutes = words.next().and_then(|m| m.parse::<u32>().ok()).unwrap_or(FORCE_MINUTES).clamp(1, 240);
             flag.store(on, Ordering::SeqCst);
-            info!("POWER: {rest} ({})", if on { "forced on for a measurement" } else { "as gestures need it" });
+            if on { FORCE_UNTIL.store(uptime_seconds() + minutes * 60, Ordering::Relaxed); }
+            info!("POWER: {rest} ({})", if on { format!("forced on for a measurement, {minutes} min") } else { "as gestures need it".to_string() });
         }
         "logs" => RING.lock().unwrap().send_backlog(),
         "status" => info!("STATUS {}", status_json(remote, from.unwrap_or(0))),

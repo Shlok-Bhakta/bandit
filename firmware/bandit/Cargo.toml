@@ -1,6 +1,6 @@
 [package]
 name = "bandit"
-version = "0.24.3"
+version = "0.24.4"
 edition = "2021"
 description = "Meta Neural Band dongle: connects to the band with its owner key (band-core) and exposes it as system input"
 license = "MIT"
@@ -63,3 +63,8 @@ swipe = { path = "../swipe" }
 
 [build-dependencies]
 embuild = "0.33"
+
+# esp32-nimble 0.13.0 with one hook added (BLEClient::on_conn_update_request): the band's own
+# requests for other link parameters are answered by bandit, not accepted as asked.
+[patch.crates-io]
+esp32-nimble = { path = "vendor/esp32-nimble" }

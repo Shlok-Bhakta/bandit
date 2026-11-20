@@ -83,3 +83,8 @@ CONFIG_ESP_COEX_SW_COEXIST_ENABLE=n
 # The Cardputer's screen (cardputer.rs) is drawn a few times a second at most: its SPI interrupt
 # can wait out a flash write, and stays out of IRAM (whose growth comes out of the heap).
 CONFIG_SPI_MASTER_ISR_IN_IRAM=n
+
+# A crash saves every task to the coredump partition (0x7e0000, 128 KB: `espflash read-flash
+# 0x7e0000 0x20000`, then esp-coredump). A dongle updated over the air without it just says so.
+CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
+CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF=y

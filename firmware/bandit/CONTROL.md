@@ -69,8 +69,15 @@ Compact JSON, always at most 512 bytes. With many hosts it sheds, in order: host
 | `name <h> <text>` | Rename a host |
 | `forget <h>` | Forget host `<h>` (deletes its pairing) |
 | `band pause` / `band resume` | Release the band to the phone app / reclaim it |
+| `band nap` / `band wake` | (0.24.4) The band to standby (its small wake model: 6 mA against 8 idle; no gestures are sent in it) / back to active. Any gesture that still arrives wakes it too |
+| `band config [hex]` | (0.24.4) Write a `ConfigReq` body as is (none: just read), then log the band's whole config (`band-core: probe: band config: …`). The band keeps some settings over reconnects: put back what you change |
+| `band probe [flags]` | (0.24.4) The next connection also asks for these stream flags (e.g. `1,4,5,7,9,10`) and logs what the band sends that bandit doesn't use, its own log lines among it (costs the band battery: `band probe` and a reconnect to stop) |
 | `key <name>` | Send a key to the active host: `playpause next previous volup voldown voice phonemute teamsmute right left blank` |
-| `power motion on\|auto` / `power writing on\|auto` | Power measurements: keep wrist motion or the handwriting model on regardless of gestures (not saved; `auto` = as gestures need) |
+| `power motion on [minutes]\|auto` / `power writing on [minutes]\|auto` | Power measurements: keep wrist motion or the handwriting model on regardless of gestures (not saved; `auto` = as gestures need). Since 0.24.4 a forced state goes back to auto after 15 minutes, or `minutes` |
+| `power sample <seconds>` | Read the band's battery (and its current draw) this often, 5–600 (120 by default) |
+| `power nap <minutes>` | (0.24.4) The band to standby after that long with nothing used (no gesture, hold, motion, writing, menu or call), 0 = never (the default; not saved) |
+| `power latency <n>` / `power interval <min> <max>` | (0.24.4) The band's link: connection events it may skip (4), and the interval asked for (1.25 ms units; `0 0` = 30–50 ms). The band keeps 15 ms and at most 4 whatever is asked |
+| `power hold ours\|decline\|off` | (0.24.4) How the band's own requests for fewer skipped events are answered: with `power latency` (the default; the controller sends the band's own anyway), declined (it asks again every 0.2 s), or as asked |
 | `logs` | Resend the log backlog over the Log characteristic |
 | `bench` | (0.15.2) Time the band's hot path on the dongle: a simulated band's motion packets through band-core and the gesture controller, logged as `BENCH: … us a packet` (for comparing builds; a band on its charger sends no motion) |
 | `reboot` | Restart the dongle |

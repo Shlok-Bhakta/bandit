@@ -278,6 +278,13 @@ pub struct Controller<'a> {
     talking: Option<(u16, f64)>,
     /// A `latch:` chord, down until its gesture runs again: the host holding it, since when.
     latched: Option<(u16, f64)>,
+    /// The band in standby (`deviceState` 1, its small wake model: 6 mA against 8 idle) since
+    /// then, by `band nap` or `power nap <minutes>` with nothing used that long.
+    napping: Option<f64>,
+    /// The last gesture, or the last moment something used the band (a hold, motion, writing…).
+    last_use: f64,
+    /// A gesture came in standby, or `band wake`: ask for active at the next poll.
+    wake_pending: bool,
     /// Apple's voice key held on a phone (Siri while it's down): the host, since when, and whether
     /// the finger has let go (the key goes up once it's been down `VOICE_MIN`).
     voice: Option<(u16, f64, bool)>,
@@ -344,7 +351,7 @@ impl<'a> Controller<'a> {
         remote.take_switched();
         Self {
             remote, router: GestureRouter::default(), knob: VolumeKnob::new(), haptics: Default::default(), alerts_until: f64::NEG_INFINITY, next_ring: f64::NEG_INFINITY,
-            gestures: 0, orientations: 0, swipe: None, swiped_trace: None, swiped: None, kept: None, habits: swipe::Habits::default(), up_at: f64::NEG_INFINITY, facing: band_core::controls::palm::Palm::Down, motion_field: 0, battery_detail: None, motion: 0, hold: None, last_writing_request: f64::NEG_INFINITY, talking: None, latched: None, voice: None, taps: Taps::default(), taps_for: remote.generation(),
+            gestures: 0, orientations: 0, swipe: None, swiped_trace: None, swiped: None, kept: None, habits: swipe::Habits::default(), up_at: f64::NEG_INFINITY, facing: band_core::controls::palm::Palm::Down, motion_field: 0, battery_detail: None, motion: 0, hold: None, last_writing_request: f64::NEG_INFINITY, talking: None, latched: None, napping: None, last_use: 0.0, wake_pending: false, voice: None, taps: Taps::default(), taps_for: remote.generation(),
             chains: Chains::default(), chains_for: remote.generation(), chain_last: f64::NEG_INFINITY,
             menu: None, menu_closed: f64::NEG_INFINITY, quiet_off: false,
             hold_seen: f64::NEG_INFINITY, pointer: Pointer::default(), up: None,
@@ -591,6 +598,11 @@ impl<'a> Controller<'a> {
             }
             Event::Gesture(message) => {
                 self.gestures += 1;
+                self.last_use = now;
+                if let Some(since) = self.napping.take() {
+                    info!("NAP: {} {} ({}) came {:.0} s into standby: waking the band", message.finger, message.action, message.derived_action, now - since);
+                    self.wake_pending = true;
+                }
                 let typing = active.as_ref().is_some_and(|a| a.types(self.remote));
                 if typing && now >= self.write_awake_until { info!("handwriting: waking (a gesture)"); }
                 if typing { self.write_awake_until = now + WRITE_IDLE; }
@@ -797,6 +809,31 @@ impl<'a> Controller<'a> {
         }
     }
 
+    /// Standby when asked or after `power nap` minutes unused, active again on a gesture or `band
+    /// wake`: the `ConfigReq` to send.
+    fn nap(&mut self, session: &mut BandSession, now: f64) -> Option<Vec<u8>> {
+        if !session.streams_enabled() { return None; }
+        let busy = self.hold.is_some() || self.pointing.is_some() || self.menu.is_some() || self.latched.is_some() || self.talking.is_some()
+            || self.voice.is_some() || self.burst.is_some() || session.motion_on() || session.band_writing() || crate::ancs::ringing();
+        if busy || self.last_use == 0.0 { self.last_use = now; }
+        let minutes = control::nap_minutes();
+        let (nap, why) = match control::take_nap_request() {
+            Some(true) if self.napping.is_none() => (true, "asked".to_string()),
+            Some(false) if self.napping.is_some() => { self.napping = None; self.wake_pending = true; (false, String::new()) }
+            _ if minutes > 0 && self.napping.is_none() && !busy && now - self.last_use >= f64::from(minutes) * 60.0 =>
+                (true, format!("nothing used for {minutes} min")),
+            _ => (false, String::new()),
+        };
+        let state = if nap { 1 } else if std::mem::take(&mut self.wake_pending) { 2 } else { return None };
+        match session.write_config(&[0x30, state]) {
+            Ok(bytes) => {
+                if nap { self.napping = Some(now); info!("NAP: the band to standby ({why})"); } else { info!("NAP: the band to active"); }
+                Some(bytes)
+            }
+            Err(error) => { warn!("NAP: {error}"); None }
+        }
+    }
+
     /// Handwriting on or off as the mode asks, what it wrote typed, queued haptics. Returns bytes
     /// for the band.
     pub fn poll(&mut self, session: &mut BandSession, now: f64) -> Vec<u8> {
@@ -806,6 +843,16 @@ impl<'a> Controller<'a> {
             info!("PROBE: poll: {} B of stack left here, {} B never used", crate::memory::stack_left(), crate::memory::own_stack_unused());
         }
         if let Some(trace) = self.swiped_trace.take() { self.decode_swipe(trace, now); }
+        control::expire_forced();
+        if let Some(bytes) = self.nap(session, now) { return bytes; }
+        if session.streams_enabled() {
+            if let Some(body) = control::take_probe_config() {
+                match session.probe_config(&body, now) {
+                    Ok(bytes) => return bytes,
+                    Err(error) => warn!("band config: {error}"),
+                }
+            }
+        }
         let field = control::MOTION_FIELD.load(std::sync::atomic::Ordering::Relaxed);
         if field != self.motion_field && session.streams_enabled() {
             self.motion_field = field;

@@ -168,6 +168,21 @@ traffic (SDUs and bytes a second, gyro samples a second). `power
 motion|writing on|auto` forces a state by hand; the dongle also logs the band's whole battery
 reply (`band-core: battery reply: …`).
 
+**What the band draws (0.24.4, measured on the desk, off its charger, `power sample 15`):**
+
+| State | mA |
+| --- | --- |
+| Active, idle, link skipping up to 4 events (as bandit runs it) | 8.0 |
+| The same, asked to skip up to 19 (the band takes it, then puts back 15 ms and 4 within a second) | 8.0 |
+| `ConfigReq` field 13 = 1 (one of the two settings handwriting turns off) | 8.0 |
+| Standby (`deviceState` 1 or 3: the wake model, `ia_od_…`) | **6.0** |
+| Active again after standby: the band asks for no skipped events after every update of ours, until a reconnect | 9.5–10 |
+| Wrist motion streaming | ~15 |
+
+Worn and in use it draws about 1–2 mA more (kiwi's logs: 9–10 mA), so a charge (~140 mAh) lasts 14–15 h.
+In standby the band streams nothing bandit uses (`host requested standby mode` in its own log), so
+`power nap` is off until a gesture is found that brings it back.
+
 ## Profiles (v0.11)
 
 What every gesture does is a **profile**, and the profiles live in one JSON file: the format,

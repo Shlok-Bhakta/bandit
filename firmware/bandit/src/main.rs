@@ -495,6 +495,14 @@ const SETUP_LINK: (u16, u16, u16, u16) = (6, 12, 0, 400);
 /// next one when it does), so it needn't wake for every one. It keeps 15 ms whatever is asked
 /// (every link in kiwi's logs, 0.15–0.21), so it wakes every 75 ms instead of every 15.
 const LOW_POWER_LINK: (u16, u16, u16, u16) = (24, 40, 4, 400);
+/// `LOW_POWER_LINK` with another latency (`power latency`); the supervision timeout covers the
+/// longest the band may stay silent several times over.
+fn low_power_link(latency: u16) -> (u16, u16, u16, u16) {
+    let (mut itvl_min, mut itvl_max, _, timeout) = LOW_POWER_LINK;
+    let asked = control::LINK_INTERVAL.load(std::sync::atomic::Ordering::Relaxed);
+    if asked != 0 { (itvl_min, itvl_max) = ((asked >> 16) as u16, asked as u16); }
+    (itvl_min, itvl_max, latency, timeout.max((latency + 1) * itvl_max / 8 * 6))
+}
 /// The band takes the skipped events back now and then (its own update, mostly just after
 /// handwriting turns on or off): 15 ms with none skipped, until the link was made again. Idle, it
 /// drew 10–11.5 mA so, 8.5–9 mA skipping 4 (kiwi's logs, 0.15–0.21: 18% of the time live was at
@@ -572,6 +580,8 @@ async fn run_band(client: &mut esp32_nimble::BLEClient, identity: &EnrollmentIde
     // Made now (its key pair takes a while), not once the band is waiting for it.
     // Wrist motion is off until a pinch hold needs it (the controller turns it on).
     let mut session = BandSession::new(Some(identity.clone()), None, false).with_scheme_guess(guess).without_motion();
+    let probe = control::probe_flags();
+    if !probe.is_empty() { info!("PROBE: asking the band for stream flags {probe:?} too"); session.set_probe(probe); }
     info!("PROBE: keygen: {} B of stack left here, {} B never used", memory::stack_left(), memory::own_stack_unused());
     control::set_band_state("searching");
     let Some(address) = find_band(saved).await else { anyhow::bail!("stopped looking for the band (released, or forgetting its pairing)") };
@@ -584,6 +594,7 @@ async fn run_band(client: &mut esp32_nimble::BLEClient, identity: &EnrollmentIde
     }
     let (itvl_min, itvl_max, latency, timeout) = SETUP_LINK;
     client.set_connection_params(itvl_min, itvl_max, latency, timeout, 16, 16);
+    client.on_conn_update_request(control::answer_band_link);
     info!("Connecting to the band {address}");
     control::set_band_state("connecting");
     let step = |name: &'static str| move |e| anyhow::anyhow!("{name}: {e:?}");
@@ -608,6 +619,7 @@ async fn run_band(client: &mut esp32_nimble::BLEClient, identity: &EnrollmentIde
     outcome.band = client.desc().ok().map(|desc| desc.id_address());
     let conn_handle = client.desc().map_err(step("connection handle"))?.conn_handle();
     let _link = control::BandLink::new(conn_handle);
+    control::watch_band_link();
     let cached = nvs.get_u16(PSM_KEY).ok().flatten();
     let psm = match cached { Some(psm) => psm, None => read_psm(client).await? };
     info!("PSM {psm}{}; opening the L2CAP channel", if cached.is_some() { " (saved)" } else { "" });
@@ -659,6 +671,8 @@ async fn stream_session(channel: &coc::Channel, identity: &EnrollmentIdentity, r
     let mut last_traffic = now();
     let mut last_status_query = 0.0;
     let mut last_link_check = 0.0;
+    let mut asked_latency = 0;
+    let mut asked_interval = 0;
     let mut last_report = -100.0;
     let mut reports = 0u32;
     // The most events one SDU made, and its size, since the last report.
@@ -707,15 +721,30 @@ async fn stream_session(channel: &coc::Channel, identity: &EnrollmentIdentity, r
             timeline.mark("handshake");
             info!("CONNECTED: {}", timeline.report());
             info!("PROBE: live: {} B of stack left here, {} B never used", memory::stack_left(), memory::own_stack_unused());
-            update_link(conn_handle, LOW_POWER_LINK);
+            control::BAND_LIVE.store(true, std::sync::atomic::Ordering::Relaxed);
+            asked_latency = control::LINK_LATENCY.load(std::sync::atomic::Ordering::Relaxed);
+            update_link(conn_handle, low_power_link(asked_latency));
             last_link_check = now();
         }
         // The first check comes a whole `LINK_CHECK` after that update, which takes a moment.
-        if outcome.live && now() - last_link_check >= LINK_CHECK {
+        let latency = control::LINK_LATENCY.load(std::sync::atomic::Ordering::Relaxed);
+        let interval = control::LINK_INTERVAL.load(std::sync::atomic::Ordering::Relaxed);
+        if outcome.live && (latency != asked_latency || interval != asked_interval || now() - last_link_check >= LINK_CHECK) {
             last_link_check = now();
-            if link_latency(conn_handle).is_some_and(|latency| latency < LOW_POWER_LINK.2) {
-                info!("band link {}: asking again for up to {} skipped events", link_params(conn_handle), LOW_POWER_LINK.2);
-                update_link(conn_handle, LOW_POWER_LINK);
+            if latency != asked_latency || interval != asked_interval || link_latency(conn_handle).is_some_and(|current| current < latency) {
+                info!("band link {}: asking for up to {latency} skipped events", link_params(conn_handle));
+                (asked_latency, asked_interval) = (latency, interval);
+                update_link(conn_handle, low_power_link(latency));
+            }
+        }
+        for note in control::take_link_notes() {
+            match note {
+                control::LinkNote::Asked { itvl_min, itvl_max, latency, timeout, answer } =>
+                    info!("band link: the band asks for {:.1}-{:.1} ms, {latency} skipped, timeout {} ms: {}",
+                          f32::from(itvl_min) * 1.25, f32::from(itvl_max) * 1.25, u32::from(timeout) * 10,
+                          match answer { control::HOLD_OURS => "answered with ours", control::HOLD_DECLINE => "declined", _ => "taken" }),
+                control::LinkNote::Updated { status } =>
+                    info!("band link: update {}: now {}", if status == 0 { "done".to_string() } else { format!("failed ({status})") }, link_params(conn_handle)),
             }
         }
         let hand = session.hand();
