@@ -4,7 +4,6 @@
 //! probation: it confirms itself after `PROBATION` of healthy running, and if it crashes or
 //! reboots before then, the bootloader goes back to the previous slot.
 
-use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -13,6 +12,8 @@ use esp32_nimble::BLECharacteristic;
 use esp_idf_svc::sys;
 use log::{error, info, warn};
 use sha2::{Digest, Sha256};
+
+use crate::queue::{sync_channel, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 
 /// The public half of the key `dongle-pack keygen` made (its private half never leaves the build Mac).
 const UPDATE_KEY: [u8; 65] = [
@@ -196,8 +197,8 @@ fn worker(receiver: Receiver<Message>, characteristic: Arc<Mutex<BLECharacterist
                 // Under the writers' lock: one that came in meanwhile is handled, not lost.
                 let mut slot = running.lock().unwrap();
                 match receiver.try_recv() {
-                    Ok(message) => message,
-                    Err(_) => { *slot = None; return; }
+                    Some(message) => message,
+                    None => { *slot = None; return; }
                 }
             }
             Err(RecvTimeoutError::Disconnected) => return,

@@ -10,8 +10,8 @@ CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
 # band's packets 5x faster than DIO at 40 (0.15.2's `bench`). The bootloader switches to QIO.
 CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
 # The data cache stays 32 KB. IDF's 16 KB option makes the rest heap through the cache (at
-# 0x3C000000): 0.23.4 had it and crashed in every serial update, 2-45 s in (free() of a pointer
-# outside the heap); 0.23.8 without it, with 0.23.4's other two cuts, updates.
+# 0x3C000000). 0.23.4 had it and crashed in serial updates, but that was std's channel
+# realigning the stack (src/queue.rs), not the cache; the option wasn't tried again.
 # Full speed (the dongle is on USB power): the band session's key exchange is CPU-bound.
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
 

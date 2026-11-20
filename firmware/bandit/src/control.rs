@@ -41,10 +41,9 @@ pub fn serial_update(line: &str) {
     let Some(updater) = UPDATER.get() else { return warn!("UPDATE: not ready") };
     let (encoded, check) = line.rsplit_once(' ').unwrap_or((line, ""));
     let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(encoded) else { return };
-    // The check is the digest's first 4 bytes in hex, compared as a number (no allocations). Some
-    // builds crash here in every update, over USB or the UART alike (0.23.4, 0.23.9-22, 83fe48f7):
-    // a call returns with the wrong register window (core dumps), so a stale pointer is freed or
-    // a0 is 0. Which builds is a matter of layout; cause not found. Test each by updating itself.
+    // The check is the digest's first 4 bytes in hex, compared as a number (no allocations). The
+    // crash once seen here (0.23.4, 0.23.9-22, some 0.24.4 builds) was `submit` realigning its
+    // stack without movsp (queue.rs).
     let digest = sha2::Sha256::digest(&bytes);
     let expected = u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]);
     if check.len() == 8 && u32::from_str_radix(check, 16).ok() == Some(expected) { updater.write_blocking(&bytes) }

@@ -90,6 +90,7 @@ ifdef BUILD_HOST
 	  | while read -r file; do [ -e "$$file" ] && echo "$$file"; done | rsync -a --files-from=- . $(BUILD_HOST):$(BUILD_DIR)/repo/
 	ssh $(BUILD_HOST) 'export PATH=$$HOME/$(BUILD_DIR)/bin:$$HOME/.cargo/bin:$$PATH && . $$HOME/$(BUILD_DIR)/export-esp.sh && \
 	  cd $(BUILD_DIR)/repo/firmware/bandit && cargo build --release && \
+	  xtensa-esp32s3-elf-objdump -d $(ELF) | python3 -I tools/check_stack.py && \
 	  cp "$$(ls -t target/xtensa-esp32s3-espidf/release/build/esp-idf-sys-*/out/build/bootloader/bootloader.bin | head -n 1)" target/bootloader.bin'
 	@mkdir -p $(dir $(ELF)) target/remote
 	scp -q $(BUILD_HOST):$(BUILD_DIR)/repo/firmware/bandit/$(ELF) $(ELF)
@@ -97,6 +98,7 @@ ifdef BUILD_HOST
 else
 	@test -f $(EXPORT_ESP) || { echo "no $(EXPORT_ESP): run make setup, or set EXPORT_ESP in config.mk"; exit 1; }
 	$(ESPENV) cargo build --release
+	$(ESPENV) xtensa-esp32s3-elf-objdump -d $(ELF) | python3 -I tools/check_stack.py
 endif
 
 flash: build $(TOOLS_READY)

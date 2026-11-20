@@ -3,7 +3,7 @@
 //! `profiles show` logs it back; they run in order on one worker (`enqueue`), unlike other
 //! commands, which each get a thread of their own.
 
-use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
+use crate::queue::{sync_channel, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use base64::Engine;
@@ -81,7 +81,7 @@ pub fn enqueue(rest: &str) {
             Err(_) => {
                 // Gone only with nothing queued: `enqueue` sends under this lock.
                 let mut queue = QUEUE.lock().unwrap();
-                if let Ok(line) = receiver.try_recv() { drop(queue); command(&remote, &line); continue; }
+                if let Some(line) = receiver.try_recv() { drop(queue); command(&remote, &line); continue; }
                 *queue = None;
                 drop(queue);
                 info!("PROFILES: worker idle, ending ({} B of its stack never used)", crate::memory::own_stack_unused());

@@ -271,8 +271,18 @@ and `tv`, which do what the modes below always did.
   bindings are one sorted allocation each (12 → 7 KB), and the unused flash vendors' drivers are
   out of IRAM. App commands run on FreeRTOS tasks: a std thread kept ~170 B after it ended, ~5 KB an
   hour on a charger. **Serial updates corrupted memory in most later layouts** (0.23.4, 0.23.9–0.23.21:
-  a free() of a pointer outside the heap, or a double exception, in the serial thread), so a build
-  is trusted only once it has updated itself over serial a few times.
+  a free() of a pointer outside the heap, or a double exception, in the serial thread): fixed in
+  v0.24.5, below.
+- **The update crash (v0.24.5):** std's `sync_channel` keeps 64-byte-aligned counters, and
+  where it was inlined (into `Updater::submit`, which every update line goes through, in most
+  builds since 0.23.4) LLVM's Xtensa backend realigned the stack after `entry` with a plain `add`,
+  not `movsp`. An interrupt in those few instructions spilled `serial_update`'s registers where its
+  return didn't look for them, so it went on with a wrong stack pointer: a stale pointer freed, or
+  a return to address 0. It crashed 6 self-updates in 7, over USB and the UART, with the band
+  paused, the update's waits blocking, or the serial thread pinned to one core. The update writer
+  and the profiles worker now use a plain mutex-and-condvar queue (`src/queue.rs`), and `make
+  build` refuses a build with any such realignment (`tools/check_stack.py`). Profile uploads from
+  the app (`profiles::enqueue`) had the same flaw.
 - **Speed and links before RAM (v0.15.3):** 0.15.2's Bluetooth buffer cuts ran out in real use
   (volume swipes with wrist motion on: the band's credits couldn't be sent and the session
   dropped), so msys is 48+24 and ACL 24 again, and FreeRTOS, the heap and the Bluetooth controller

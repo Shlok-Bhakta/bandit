@@ -17,6 +17,7 @@ mod controller;
 mod memory;
 mod ota;
 mod profiles;
+mod queue;
 mod remote;
 
 use std::io::BufRead;
