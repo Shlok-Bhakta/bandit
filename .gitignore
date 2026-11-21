@@ -29,3 +29,6 @@ firmware/dist/
 
 # Local build settings and tokens
 .env
+
+# Meta's product render of the band (tools/fetch-band-photo.sh): not ours to publish.
+BanditWidgets/Assets.xcassets/BandPhoto.imageset/
