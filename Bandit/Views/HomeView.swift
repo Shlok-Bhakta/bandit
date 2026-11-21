@@ -156,8 +156,10 @@ struct HeroCard: View {
         let profiles = host.map { host in model.switchableProfiles.filter { $0.allows(host.type) } } ?? []
         let index = profiles.firstIndex { $0.id == profileID }
         TintCard(tint: tint) {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .center, spacing: 8) {
+            // The text on the left, the band centred on the right (the card's whole height), the
+            // profile's dots at the bottom like a page control.
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 14) {
                     VStack(alignment: .leading, spacing: 6) {
                         if let host {
                             Text(index.map { "PROFILE \($0 + 1) OF \(profiles.count)" } ?? "PROFILE")
@@ -175,30 +177,33 @@ struct HeroCard: View {
                             Text("Pair your Mac, phone or TV, and gestures go to it.").font(.subheadline).foregroundStyle(light)
                         }
                     }
-                    .layoutPriority(1)
                     .offset(x: drag)
                     .animation(.spring(response: 0.35, dampingFraction: 0.8), value: profileID)
-                    Spacer(minLength: 0)
-                    BandImage(size: 104).padding(.vertical, -10)
+                    if host != nil, let description = profile?.description, !description.isEmpty {
+                        Text(description).font(.callout).foregroundStyle(light).lineLimit(2)
+                    }
+                    HStack(spacing: 6) {
+                        Circle().fill(BandState.color(status.band?.state)).frame(width: 7, height: 7)
+                        Text(status.band.map { BandState.describe($0.state) } ?? "No band")
+                        if let battery = status.band?.battery { BatteryLabel(percent: battery, charging: status.band?.charging == true) }
+                    }
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(light)
+                    if host == nil {
+                        Button { model.sheet = .pairing } label: { Label("Add a device", systemImage: "plus") }
+                            .glassButton(prominent: true).tint(tint)
+                    }
                 }
-                if host != nil, let description = profile?.description, !description.isEmpty {
-                    Text(description).font(.callout).foregroundStyle(light).lineLimit(2)
-                }
-                HStack(spacing: 6) {
-                    Circle().fill(BandState.color(status.band?.state)).frame(width: 7, height: 7)
-                    Text(status.band.map { BandState.describe($0.state) } ?? "No band")
-                    if let battery = status.band?.battery { BatteryLabel(percent: battery, charging: status.band?.charging == true) }
-                    Spacer()
-                    if host != nil, status.supportsProfiles, profiles.count > 1 { PageDots(count: profiles.count, current: index, tint: tint) }
-                }
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(light)
-                if host == nil {
-                    Button { model.sheet = .pairing } label: { Label("Add a device", systemImage: "plus") }
-                        .glassButton(prominent: true).tint(tint)
-                }
+                .layoutPriority(1)
+                Spacer(minLength: 0)
+                BandImage(size: 104)
             }
             .padding(20)
+            .overlay(alignment: .bottom) {
+                if host != nil, status.supportsProfiles, profiles.count > 1 {
+                    PageDots(count: profiles.count, current: index, tint: tint).padding(.bottom, 9)
+                }
+            }
         }
         .foregroundStyle(.white)
         .contentShape(Rectangle())
