@@ -83,7 +83,6 @@ struct ProfilesView: View {
             dongleSection
             fileSection
         }
-        .darkList()
         .navigationTitle("Profiles")
         .navigationDestination(for: ProfileRoute.self) { route in
             switch route {
@@ -231,7 +230,7 @@ struct SetHeader: View {
         case .phoneAhead, .dongleAhead: Theme.accent
         case .diverged: Theme.warn
         }
-        GlowCard(tint: store.validation == nil ? tint : Theme.danger, cornerRadius: 22) {
+        TintCard(tint: store.validation == nil ? tint : Theme.danger, cornerRadius: 22) {
             VStack(alignment: .leading, spacing: 12) {
                 TextField("Name this set", text: Binding(get: { store.set.name ?? "" }, set: { store.set.name = $0.isEmpty ? nil : $0 }))
                     .font(.system(.title2, design: .rounded, weight: .bold))

@@ -198,7 +198,6 @@ struct ChangesView: View {
                 }
             }
         }
-        .darkList()
         .navigationTitle("Changes")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

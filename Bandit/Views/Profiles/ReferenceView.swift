@@ -85,7 +85,6 @@ struct ReferenceView: View {
                 ReferenceLine(title: "Size", text: "at most \(ProfileFormat.maxBytes) bytes minified, the app's own fields (description, symbol, color) included")
             }
         }
-        .darkList()
         .navigationTitle("Reference")
         .navigationBarTitleDisplayMode(.inline)
     }

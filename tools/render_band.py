@@ -1,4 +1,4 @@
-# Renders the band for Bandit's Live Activity (BanditWidgets/Assets.xcassets/Band.imageset): our
+# Renders the band for Bandit's Live Activity (BanditShared/Band.xcassets/Band.imageset): our
 # own model of a strap and its pod, not Meta's artwork. Needs Blender's Python module and Pillow:
 #   python3.13 -m venv bpyenv && bpyenv/bin/pip install bpy pillow
 #   bpyenv/bin/python -I tools/render_band.py /tmp/band.png 900 256 -1.5

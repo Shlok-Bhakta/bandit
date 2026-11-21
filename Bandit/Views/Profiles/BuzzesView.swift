@@ -62,7 +62,7 @@ struct BuzzesView: View {
                 ForEach(ProfileFormat.builtinBuzzes.map(\.name).filter { model.store.set.buzzes[$0] == nil }, id: \.self) { name in row(name) }
             }
         }
-        .darkList().navigationTitle("Buzzes")
+        .navigationTitle("Buzzes")
     }
     private func row(_ name: String) -> some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -133,7 +133,7 @@ struct BuzzDesignerView: View {
                     }
                 }
             }
-        }.darkList().navigationTitle("Buzz designer").navigationBarTitleDisplayMode(.inline)
+        }.navigationTitle("Buzz designer").navigationBarTitleDisplayMode(.inline)
     }
     private func step(_ index: Int, _ token: String) -> some View {
         let pause = token.hasPrefix("_")
@@ -177,7 +177,7 @@ struct FeedbackView: View {
                     }
                 } header: { Text(moment.detail) } footer: { Text(moment.name).font(.caption.monospaced()) }
             }
-        }.darkList().navigationTitle("Feedback").navigationBarTitleDisplayMode(.inline)
+        }.navigationTitle("Feedback").navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -199,7 +199,7 @@ struct BandEventsView: View {
             }
             Section("Try these first") { rows(common) }
             Section { DisclosureGroup("All events") { rows(ProfileGesture.bandEvents.filter { !common.contains($0) }) } }
-        }.darkList().navigationTitle("Band events").navigationBarTitleDisplayMode(.inline)
+        }.navigationTitle("Band events").navigationBarTitleDisplayMode(.inline)
         .searchable(text: $search, prompt: "Find an event")
     }
     private func rows(_ events: [String]) -> some View {

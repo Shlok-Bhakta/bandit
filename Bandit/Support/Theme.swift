@@ -1,18 +1,31 @@
 import SwiftUI
 import UIKit
 
-/// Bandit's look (the demo app's Theme, without the band-specific parts).
+/// Bandit's look: iOS's own (grouped lists, system greys) in the Cardputer's colours
+/// (firmware/bandit/src/cardputer.rs), so the app and the dongle's screen agree.
 enum Theme {
     /// The app's accent: the one picked in Settings › Appearance, else blue.
     static var accent: Color { color(hex: UserDefaults.standard.string(forKey: Appearance.accentKey)) ?? blue }
-    static let blue = Color(red: 0.38, green: 0.58, blue: 1.0)
-    static let mint = Color(red: 0.2, green: 0.85, blue: 0.65)
-    static let warn = Color(red: 1.0, green: 0.72, blue: 0.25)
-    static let danger = Color(red: 1.0, green: 0.38, blue: 0.42)
-    static let violet = Color(red: 0.75, green: 0.5, blue: 1)
-    static let card = Color.white.opacity(0.06)
-    static let background = LinearGradient(colors: [Color(red: 0.05, green: 0.06, blue: 0.12), Color(red: 0.02, green: 0.02, blue: 0.05)],
-                                           startPoint: .top, endPoint: .bottom)
+    static let blue = rgb(0x6094ff)
+    static let mint = rgb(0x34d399)
+    static let warn = rgb(0xffb840)
+    static let danger = rgb(0xff616b)
+    static let violet = rgb(0xbf80ff)
+    /// The Cardputer's background, which its tinted card is mixed over.
+    static let ink = rgb(0x07080d)
+    static let card = Color(.secondarySystemGroupedBackground)
+    static let background = Color(.systemGroupedBackground)
+
+    /// A colour as the Cardputer's card draws it: `amount` of it over its background (0.22 the
+    /// card, 0.45 its edge).
+    static func tinted(_ tint: Color, _ amount: Double) -> Color { ink.mix(with: tint, by: amount) }
+
+    /// A colour halfway to white: the Cardputer's labels on its card.
+    static func light(_ tint: Color) -> Color { tint.mix(with: .white, by: 0.55) }
+
+    private static func rgb(_ value: UInt32) -> Color {
+        Color(red: Double(value >> 16 & 0xFF) / 255, green: Double(value >> 8 & 0xFF) / 255, blue: Double(value & 0xFF) / 255)
+    }
 
     /// Colours a profile can carry (`color` in the file), by name in the editor.
     static let profileColors: [(name: String, hex: String)] = [
@@ -29,25 +42,21 @@ enum Theme {
     }
 }
 
+/// A grouped section outside a List: a title over a rounded card, as a List's would look.
 struct Card<Content: View>: View {
     var title: String?
-    var systemImage: String?
     @ViewBuilder var content: Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 8) {
             if let title {
-                Label(title, systemImage: systemImage ?? "circle")
-                    .font(.footnote.weight(.semibold))
-                    .textCase(.uppercase)
-                    .foregroundStyle(.secondary)
+                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).padding(.leading, 4)
             }
-            content
+            VStack(alignment: .leading, spacing: 12) { content }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Theme.card, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(.white.opacity(0.06)))
     }
 }
 
@@ -80,73 +89,32 @@ extension View {
     func screenBackground() -> some View {
         background(Theme.background.ignoresSafeArea())
     }
-
-    /// A List styled like the rest of the app.
-    func darkList() -> some View {
-        scrollContentBackground(.hidden).screenBackground()
-    }
 }
 
 /// What Settings › Appearance changes (UserDefaults: nothing secret).
 enum Appearance {
     static let accentKey = "appearance.accent"
-    /// The Dongle tab's glow takes the active profile's colour (else the accent's).
+    /// The Dongle tab's card takes the active profile's colour (else the accent's).
     static let glowKey = "appearance.profileGlow"
 }
 
-/// Slowly drifting blurred light: the glow behind the hero cards. Still with Reduce Motion.
-struct Aurora: View {
-    var colors: [Color]
-    var speed = 1.0
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion)) { context in
-            let t = reduceMotion ? 0 : context.date.timeIntervalSinceReferenceDate * 0.35 * speed
-            GeometryReader { geometry in
-                let size = geometry.size
-                ZStack {
-                    ForEach(Array(colors.prefix(3).enumerated()), id: \.offset) { index, color in
-                        let phase = Double(index) * 2.1
-                        Circle()
-                            .fill(color)
-                            .frame(width: size.width * 0.9, height: size.width * 0.9)
-                            .offset(x: cos(t + phase) * size.width * 0.28, y: sin(t * 1.3 + phase) * size.height * 0.3)
-                            .opacity(0.55)
-                    }
-                }
-                .frame(width: size.width, height: size.height)
-                .blur(radius: 50)
-            }
-        }
-        .allowsHitTesting(false)
-    }
-}
-
-/// A rounded card with a coloured glow behind glass.
-struct GlowCard<Content: View>: View {
+/// A card in a colour, as the Cardputer draws its home card: the colour a fifth of the way over
+/// the background, a thin edge of it.
+struct TintCard<Content: View>: View {
     var tint: Color
-    var cornerRadius: CGFloat = 28
+    var cornerRadius: CGFloat = 26
     @ViewBuilder var content: Content
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         content
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background {
-                ZStack {
-                    Color(red: 0.06, green: 0.07, blue: 0.13)
-                    Aurora(colors: [tint, tint.mix(with: Theme.violet, by: 0.5), tint.mix(with: Theme.mint, by: 0.4)])
-                    LinearGradient(colors: [.clear, .black.opacity(0.35)], startPoint: .top, endPoint: .bottom)
-                }
-                .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            }
-            .overlay(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .strokeBorder(LinearGradient(colors: [.white.opacity(0.28), tint.opacity(0.25), .white.opacity(0.04)], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1))
-            .shadow(color: tint.opacity(0.35), radius: 24, y: 10)
+            .background(Theme.tinted(tint, 0.22), in: shape)
+            .overlay(shape.strokeBorder(Theme.tinted(tint, 0.45), lineWidth: 1))
     }
 }
 
-/// An SF Symbol in a tinted rounded tile, the app's icon look.
+/// An SF Symbol on a rounded tile of colour, as in iOS's Settings.
 struct SymbolTile: View {
     let symbol: String
     var tint: Color
@@ -154,13 +122,10 @@ struct SymbolTile: View {
 
     var body: some View {
         Image(systemName: symbol)
-            .font(.system(size: size * 0.46, weight: .semibold))
+            .font(.system(size: size * 0.48, weight: .medium))
             .foregroundStyle(.white)
             .frame(width: size, height: size)
-            .background(LinearGradient(colors: [tint, tint.mix(with: .black, by: 0.35)], startPoint: .topLeading, endPoint: .bottomTrailing),
-                        in: RoundedRectangle(cornerRadius: size * 0.28, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: size * 0.28, style: .continuous).strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
-            .shadow(color: tint.opacity(0.4), radius: size * 0.15, y: size * 0.06)
+            .background(tint, in: RoundedRectangle(cornerRadius: size * 0.27, style: .continuous))
     }
 }
 

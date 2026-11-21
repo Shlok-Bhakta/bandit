@@ -42,7 +42,6 @@ struct SettingsView: View {
                 InfoRow(label: "Profiles file", value: "Documents/\(ProfileStore.fileName)", monospaced: true)
             }
         }
-        .darkList()
         .navigationTitle("Settings")
         .confirmationDialog("Restart the dongle?", isPresented: $confirmReboot, titleVisibility: .visible) {
             Button("Restart", role: .destructive) { link.send(.reboot) }
@@ -192,7 +191,7 @@ struct LogsView: View {
     }
 }
 
-/// The app's look: its accent, and whether the Dongle tab glows in the active profile's colour.
+/// The app's look: its accent, and whether the Dongle tab's card takes the active profile's colour.
 struct AppearanceSection: View {
     @AppStorage(Appearance.accentKey) private var accent = ""
     @AppStorage(Appearance.glowKey) private var profileGlow = true
@@ -207,7 +206,7 @@ struct AppearanceSection: View {
                 .padding(.vertical, 6)
             }
             Toggle(isOn: $profileGlow) {
-                Label { Text("Glow in the profile's colour"); Text("The Dongle tab's card takes the active profile's colour").font(.caption) } icon: { Image(systemName: "sparkles") }
+                Label { Text("Card in the profile's colour"); Text("As on the Cardputer's screen").font(.caption) } icon: { Image(systemName: "paintpalette") }
             }
         } header: {
             Text("Appearance")
@@ -218,11 +217,10 @@ struct AppearanceSection: View {
         let selected = accent == hex
         return Button { accent = hex } label: {
             VStack(spacing: 6) {
-                Circle()
-                    .fill(LinearGradient(colors: [color, color.mix(with: .black, by: 0.3)], startPoint: .topLeading, endPoint: .bottomTrailing))
-                    .frame(width: 40, height: 40)
-                    .overlay(Circle().strokeBorder(.white, lineWidth: selected ? 3 : 0))
-                    .shadow(color: color.opacity(selected ? 0.6 : 0), radius: 8)
+                Circle().fill(color)
+                    .frame(width: 30, height: 30)
+                    .padding(4)
+                    .overlay(Circle().strokeBorder(selected ? Color.primary : .clear, lineWidth: 2))
                 Text(name).font(.caption2).foregroundStyle(selected ? .primary : .secondary)
             }
         }

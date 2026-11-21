@@ -183,7 +183,7 @@ struct ProfileEditorView: View {
 
     private func header(_ profile: Binding<GestureProfile>, edited: Bool) -> some View {
         let tint = profile.wrappedValue.tint
-        return GlowCard(tint: tint, cornerRadius: 22) {
+        return TintCard(tint: tint, cornerRadius: 22) {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 14) {
                     SymbolTile(symbol: profile.wrappedValue.displaySymbol, tint: tint, size: 56)

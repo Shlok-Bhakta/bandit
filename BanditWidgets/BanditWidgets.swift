@@ -1,6 +1,5 @@
 import ActivityKit
 import SwiftUI
-import UIKit
 import WidgetKit
 
 /// Bandit's Live Activities. The app starts and updates them while it runs (an update keeps it
@@ -160,17 +159,6 @@ struct StatusLockScreen: View {
         .padding(.vertical, 14)
         .padding(.horizontal, 16)
         .foregroundStyle(.white)
-    }
-}
-
-/// The band: Meta's product render (tools/fetch-band-photo.sh), or
-/// tools/render_band.py's.
-struct BandImage: View {
-    let size: CGFloat
-
-    var body: some View {
-        let image = UIImage(named: "BandPhoto").map(Image.init(uiImage:)) ?? Image("Band")
-        image.resizable().interpolation(.high).scaledToFit().frame(width: size, height: size)
     }
 }
 

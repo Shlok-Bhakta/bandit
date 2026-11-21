@@ -13,24 +13,29 @@ struct HomeView: View {
     private var status: DongleStatus? { link.status }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 18) {
-                if let status, link.isReady {
-                    if model.updater.updateAvailable, let release = model.updater.release { updateBanner(release) }
-                    HeroCard(status: status)
-                    if let host = status.activeHost {
-                        ProfileCarousel(host: host, current: host.profile ?? status.mode)
+        Group {
+            if let status, link.isReady {
+                List {
+                    Section {
+                        HeroCard(status: status)
+                            .listRowInsets(EdgeInsets())
+                        if let host = status.activeHost {
+                            ProfileCarousel(host: host, current: host.profile ?? status.mode)
+                                .listRowInsets(EdgeInsets(top: 12, leading: 0, bottom: 4, trailing: 0))
+                        }
                     }
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    if model.updater.updateAvailable, let release = model.updater.release { updateRow(release) }
                     devices(status)
                     if status.supportsProfiles, let host = status.activeHost {
-                        OnTheBandCard(host: host, profileID: host.profile ?? status.mode)
+                        OnTheBandSection(host: host, profileID: host.profile ?? status.mode)
                     }
-                } else {
-                    ConnectingCard()
                 }
+                .listSectionSpacing(20)
+            } else {
+                ConnectingView()
             }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 28)
         }
         .screenBackground()
         .navigationTitle("Bandit")
@@ -56,31 +61,26 @@ struct HomeView: View {
     private var renamingShown: Binding<Bool> { Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }) }
     private var forgettingShown: Binding<Bool> { Binding(get: { forgetting != nil }, set: { if !$0 { forgetting = nil } }) }
 
-    private func updateBanner(_ release: DongleRelease) -> some View {
-        Button { model.sheet = .firmware } label: {
-            HStack(spacing: 12) {
-                SymbolTile(symbol: "arrow.down.circle.fill", tint: Theme.mint, size: 34)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Firmware \(release.version) is ready").font(.subheadline.weight(.semibold))
-                    Text("Install it over Bluetooth in a minute or two").font(.caption).foregroundStyle(.secondary)
+    private func updateRow(_ release: DongleRelease) -> some View {
+        Section {
+            Button { model.sheet = .firmware } label: {
+                HStack(spacing: 12) {
+                    SymbolTile(symbol: "arrow.down", tint: Theme.mint, size: 30)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Firmware \(release.version) is ready").foregroundStyle(.primary)
+                        Text("Install it over Bluetooth in a minute or two").font(.footnote).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
                 }
-                Spacer()
-                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
             }
-            .padding(12)
-            .background(Theme.mint.opacity(0.12), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Theme.mint.opacity(0.35)))
         }
-        .buttonStyle(PressableStyle())
     }
 
     // MARK: devices
 
     private func devices(_ status: DongleStatus) -> some View {
-        Card(title: "Devices · \(status.hosts.count) of 5", systemImage: "laptopcomputer.and.iphone") {
-            if status.hosts.isEmpty {
-                Text("Nothing is paired yet. Add your Mac, phone or TV to send it gestures.").font(.callout).foregroundStyle(.secondary)
-            }
+        Section {
             ForEach(status.hosts) { host in
                 HStack(spacing: 0) {
                     Button { link.send(.target(host.handle)) } label: {
@@ -88,26 +88,31 @@ struct HomeView: View {
                                 profileName: model.profileName(id: host.profile ?? (host.active ? status.mode : nil)),
                                 showsProfile: host.profile != nil || host.active)
                     }
-                    .buttonStyle(PressableStyle())
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(.primary)
                     .sensoryFeedback(.selection, trigger: host.active)
                     Menu { hostMenu(host, status: status) } label: {
-                        Image(systemName: "ellipsis").font(.body.weight(.semibold)).frame(width: 36, height: 36).contentShape(Rectangle())
+                        Image(systemName: "ellipsis.circle").font(.title3).frame(width: 40, height: 36).contentShape(Rectangle())
                     }
+                    .buttonStyle(.borderless)
                     .foregroundStyle(.secondary)
                 }
-                .padding(10)
-                .background((host.active ? Theme.accent : .white).opacity(host.active ? 0.16 : 0.04), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(host.active ? Theme.accent.opacity(0.6) : .clear, lineWidth: 1))
                 .contextMenu { hostMenu(host, status: status) }
-                .animation(.snappy, value: host.active)
+                .swipeActions {
+                    Button(role: .destructive) { forgetting = host } label: { Label("Forget", systemImage: "trash") }
+                    Button { newName = host.name; renaming = host } label: { Label("Rename", systemImage: "pencil") }
+                }
             }
-            Button { model.sheet = .pairing } label: {
-                Label("Add a device", systemImage: "plus.circle.fill").frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.bordered)
-            .disabled(status.hosts.count >= 5)
-            Text(status.hosts.count >= 5 ? "Five is the most the dongle takes: forget one first." : "Tap a device to send it gestures. On the band: open the letter menu and write p or l for the previous or next one.")
-                .font(.caption).foregroundStyle(.secondary)
+            Button { model.sheet = .pairing } label: { Label("Add a device", systemImage: "plus") }
+                .disabled(status.hosts.count >= 5)
+        } header: {
+            Text("Devices")
+        } footer: {
+            Text(status.hosts.count >= 5
+                 ? "Five is the most the dongle takes: forget one first."
+                 : status.hosts.isEmpty
+                 ? "Nothing is paired yet. Add your Mac, phone or TV to send it gestures."
+                 : "\(status.hosts.count) of 5. Tap one to send it gestures; on the band, open the letter menu and write p or l for the previous or next.")
         }
     }
 
@@ -148,56 +153,60 @@ struct HeroCard: View {
         let profileID = host?.profile ?? status.mode
         let profile = model.profile(id: profileID)
         let tint = profileGlow ? profile?.tint ?? Theme.accent : Theme.accent
-        GlowCard(tint: tint) {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack {
-                    LiveDot(color: BandState.color(status.band?.state), live: status.band?.state == "live")
-                    Text(status.band.map { BandState.describe($0.state) } ?? "No band").font(.caption.weight(.semibold))
-                    Spacer()
-                    if let battery = status.band?.battery { BatteryPill(percent: battery, charging: status.band?.charging == true) }
-                }
-                if let host {
-                    HStack(alignment: .center, spacing: 16) {
-                        SymbolTile(symbol: profile?.displaySymbol ?? GestureProfile.defaultSymbol, tint: tint, size: 66)
-                            .symbolEffect(.bounce, value: profileID)
-                        VStack(alignment: .leading, spacing: 4) {
+        let light = Theme.light(tint)
+        let profiles = host.map { host in model.switchableProfiles.filter { $0.allows(host.type) } } ?? []
+        let index = profiles.firstIndex { $0.id == profileID }
+        TintCard(tint: tint) {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .top, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let host {
+                            Text(index.map { "PROFILE \($0 + 1) OF \(profiles.count)" } ?? "PROFILE")
+                                .font(.caption.weight(.semibold)).tracking(0.5).foregroundStyle(light)
                             Text(model.profileName(id: profileID))
-                                .font(.system(.largeTitle, design: .rounded, weight: .bold))
+                                .font(.largeTitle.weight(.bold))
                                 .lineLimit(1).minimumScaleFactor(0.6)
+                                .fixedSize(horizontal: false, vertical: true)
                                 .contentTransition(.opacity)
                             Label("on \(host.displayName)", systemImage: host.type.symbol)
-                                .font(.subheadline.weight(.medium)).foregroundStyle(.white.opacity(0.75))
+                                .font(.subheadline).foregroundStyle(light)
+                        } else {
+                            Text("NO DEVICE").font(.caption.weight(.semibold)).tracking(0.5).foregroundStyle(light)
+                            Text("Add a device").font(.title.weight(.bold))
+                            Text("Pair your Mac, phone or TV, and gestures go to it.").font(.subheadline).foregroundStyle(light)
                         }
                     }
+                    .layoutPriority(1)
                     .offset(x: drag)
                     .animation(.spring(response: 0.35, dampingFraction: 0.8), value: profileID)
-                    if let description = profile?.description, !description.isEmpty {
-                        Text(description).font(.callout).foregroundStyle(.white.opacity(0.7)).lineLimit(2)
-                    }
-                    if status.supportsProfiles {
-                        HStack(spacing: 6) {
-                            Image(systemName: "chevron.left")
-                            Text("Swipe for another profile")
-                            Image(systemName: "chevron.right")
-                        }
-                        .font(.caption2.weight(.semibold)).foregroundStyle(.white.opacity(0.45))
-                        .frame(maxWidth: .infinity)
-                    }
-                } else {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("No device yet").font(.system(.title, design: .rounded, weight: .bold))
-                        Text("Pair your Mac, phone or TV, and gestures go to it.").font(.callout).foregroundStyle(.white.opacity(0.7))
-                        Button { model.sheet = .pairing } label: { Label("Add a device", systemImage: "plus") }
-                            .buttonStyle(.borderedProminent).padding(.top, 4)
-                    }
+                    Spacer(minLength: 0)
+                    BandImage(size: 100).padding(.top, -8).padding(.trailing, -8)
+                }
+                if host != nil, let description = profile?.description, !description.isEmpty {
+                    Text(description).font(.callout).foregroundStyle(light).lineLimit(2)
+                }
+                HStack(spacing: 6) {
+                    Circle().fill(BandState.color(status.band?.state)).frame(width: 7, height: 7)
+                    Text(status.band.map { BandState.describe($0.state) } ?? "No band")
+                    if let battery = status.band?.battery { BatteryLabel(percent: battery, charging: status.band?.charging == true) }
+                    Spacer()
+                    if host != nil, status.supportsProfiles, profiles.count > 1 { PageDots(count: profiles.count, current: index, tint: tint) }
+                }
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(light)
+                if host == nil {
+                    Button { model.sheet = .pairing } label: { Label("Add a device", systemImage: "plus") }
+                        .buttonStyle(.borderedProminent).tint(tint)
                 }
             }
             .padding(20)
         }
+        .foregroundStyle(.white)
         .contentShape(Rectangle())
         .gesture(status.supportsProfiles && host != nil ? swipe : nil)
         .sensoryFeedback(.impact(weight: .medium), trigger: swiped)
         .accessibilityElement(children: .combine)
+        .accessibilityHint(status.supportsProfiles && host != nil ? "Swipe sideways for another profile" : "")
         .accessibilityAction(named: "Next profile") { model.link.send(.profileNext) }
         .accessibilityAction(named: "Previous profile") { model.link.send(.profilePrevious) }
     }
@@ -217,34 +226,41 @@ struct HeroCard: View {
     }
 }
 
-/// A dot that breathes while the band is live.
-struct LiveDot: View {
-    let color: Color
-    var live = true
-    @State private var pulse = false
-
-    var body: some View {
-        Circle().fill(color).frame(width: 8, height: 8)
-            .background(Circle().fill(color.opacity(0.5)).scaleEffect(pulse ? 2.6 : 1).opacity(pulse ? 0 : 0.8))
-            .onAppear { if live { withAnimation(.easeOut(duration: 1.6).repeatForever(autoreverses: false)) { pulse = true } } }
-    }
-}
-
-struct BatteryPill: View {
+/// The band's battery: red when low.
+struct BatteryLabel: View {
     let percent: Int
     let charging: Bool
 
     var body: some View {
         let low = percent <= 15 && !charging
-        HStack(spacing: 4) {
-            Image(systemName: charging ? "battery.100.bolt" : percent > 60 ? "battery.100" : percent > 25 ? "battery.50" : "battery.25")
+        Label {
             Text("\(percent)%").monospacedDigit()
+        } icon: {
+            Image(systemName: charging ? "battery.100.bolt" : percent > 60 ? "battery.100" : percent > 25 ? "battery.50" : "battery.25")
         }
-        .font(.caption.weight(.semibold))
-        .foregroundStyle(low ? Theme.danger : .white)
-        .padding(.horizontal, 8).padding(.vertical, 4)
-        .background(.white.opacity(0.12), in: Capsule())
+        .labelStyle(.titleAndIcon)
+        .foregroundStyle(low ? AnyShapeStyle(Theme.danger) : AnyShapeStyle(.foreground))
+        .padding(.leading, 6)
         .accessibilityLabel("Band battery \(percent) percent\(charging ? ", charging" : "")")
+    }
+}
+
+/// Which profile of how many, as the Cardputer's dots.
+struct PageDots: View {
+    let count: Int
+    let current: Int?
+    let tint: Color
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(0..<min(count, 9), id: \.self) { dot in
+                Circle()
+                    .fill(dot == current ? tint : Theme.tinted(tint, 0.6))
+                    .frame(width: dot == current ? 7 : 5, height: dot == current ? 7 : 5)
+            }
+        }
+        .animation(.snappy, value: current)
+        .accessibilityHidden(true)
     }
 }
 
@@ -264,14 +280,14 @@ struct ProfileCarousel: View {
                     ForEach(profiles, id: \.uid) { profile in
                         let selected = profile.id == current
                         Button { select(profile) } label: {
-                            VStack(alignment: .leading, spacing: 8) {
-                                SymbolTile(symbol: profile.displaySymbol, tint: profile.tint, size: 34)
-                                Text(profile.name).font(.footnote.weight(.semibold)).lineLimit(1)
+                            VStack(alignment: .leading, spacing: 10) {
+                                SymbolTile(symbol: profile.displaySymbol, tint: profile.tint, size: 30)
+                                Text(profile.name).font(.subheadline.weight(.medium)).foregroundStyle(.primary).lineLimit(1)
                             }
-                            .frame(width: 96, alignment: .leading)
+                            .frame(width: 92, alignment: .leading)
                             .padding(12)
-                            .background((selected ? profile.tint : .white).opacity(selected ? 0.2 : 0.05), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(selected ? profile.tint : .white.opacity(0.06), lineWidth: selected ? 1.5 : 1))
+                            .background(selected ? Theme.tinted(profile.tint, 0.22) : Theme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(selected ? Theme.tinted(profile.tint, 0.45) : .clear, lineWidth: 1))
                         }
                         .buttonStyle(PressableStyle())
                         .id(profile.id)
@@ -297,7 +313,7 @@ struct ProfileCarousel: View {
 }
 
 /// How to drive it from the band: the letter menu's letters and every gesture in the profile.
-struct OnTheBandCard: View {
+struct OnTheBandSection: View {
     @Environment(DongleModel.self) private var model
     let host: DongleStatus.Host
     let profileID: String
@@ -306,39 +322,37 @@ struct OnTheBandCard: View {
     var body: some View {
         let set = model.dongleSet
         let profile = model.profile(id: profileID)
-        Card(title: "On the band", systemImage: "hand.pinch") {
+        Section {
             if let set {
-                let openers = Self.gestures(in: profile, of: set, for: host.type).filter { $0.action == "menu" }.map(\.gesture.title)
-                Text(openers.isEmpty
-                     ? "Nothing in \(model.profileName(id: profileID)) opens the letter menu. Bind a gesture to Letter menu to switch from the band."
-                     : "\(openers.joined(separator: " or ")), let go without turning. After two buzzes, write a letter on any surface:")
-                    .font(.callout).foregroundStyle(.secondary)
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8)], spacing: 8) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 8)], spacing: 8) {
                     ForEach(Self.letters(set), id: \.self) { letter in
                         letterTile(letter, action: set.menu[letter] ?? "none", set: set)
                     }
                 }
+                .padding(.vertical, 4)
                 if let profile {
-                    DisclosureGroup(isExpanded: $showsGestures) {
-                        VStack(spacing: 8) {
-                            ForEach(Self.gestures(in: profile, of: set, for: host.type), id: \.gesture) { item in
-                                HStack(spacing: 10) {
-                                    Image(systemName: item.gesture.symbol).foregroundStyle(item.gesture.tint).frame(width: 22)
-                                    Text(item.gesture.title).foregroundStyle(.secondary)
-                                    Spacer(minLength: 12)
-                                    Text(ActionKind.summary(item.action, profileName: model.profileName(id:))).multilineTextAlignment(.trailing)
-                                }
-                                .font(.callout)
+                    DisclosureGroup("Every gesture in \(profile.name)", isExpanded: $showsGestures) {
+                        ForEach(Self.gestures(in: profile, of: set, for: host.type), id: \.gesture) { item in
+                            LabeledContent {
+                                Text(ActionKind.summary(item.action, profileName: model.profileName(id:))).multilineTextAlignment(.trailing)
+                            } label: {
+                                Label { Text(item.gesture.title) } icon: { Image(systemName: item.gesture.symbol).foregroundStyle(item.gesture.tint) }
                             }
                         }
-                        .padding(.top, 8)
-                    } label: {
-                        Text("Every gesture in \(profile.name)").font(.callout.weight(.semibold))
                     }
                 }
             } else {
                 Text("The dongle runs a profile set this iPhone doesn't have yet. Get it on the Profiles tab to see its letters here.")
-                    .font(.callout).foregroundStyle(.secondary)
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("On the band")
+        } footer: {
+            if let set {
+                let openers = Self.gestures(in: profile, of: set, for: host.type).filter { $0.action == "menu" }.map(\.gesture.title)
+                Text(openers.isEmpty
+                     ? "Nothing in \(model.profileName(id: profileID)) opens the letter menu. Bind a gesture to Letter menu to switch from the band."
+                     : "The letter menu: \(openers.joined(separator: " or ").lowercased()), let go without turning. After two buzzes, write a letter on any surface.")
             }
         }
     }
@@ -349,10 +363,10 @@ struct OnTheBandCard: View {
         let tint = target?.tint ?? Theme.accent
         return HStack(spacing: 10) {
             Text(letter)
-                .font(.title3.weight(.heavy).monospaced())
-                .foregroundStyle(tint)
-                .frame(width: 36, height: 36)
-                .background(tint.opacity(0.16), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .font(.title3.weight(.semibold).monospaced())
+                .foregroundStyle(Theme.light(tint))
+                .frame(width: 34, height: 34)
+                .background(Theme.tinted(tint, 0.3), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             VStack(alignment: .leading, spacing: 1) {
                 Text(target?.name ?? ActionKind.summary(action, profileName: model.profileName(id:))).font(.footnote.weight(.semibold)).lineLimit(2)
                 if target != nil, !usable { Text("Not for this \(host.type.label.lowercased())").font(.caption2).foregroundStyle(.secondary) }
@@ -361,7 +375,7 @@ struct OnTheBandCard: View {
             if target?.id == profileID { Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.mint) }
         }
         .padding(8)
-        .background(.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .opacity(usable ? 1 : 0.5)
     }
 
@@ -393,18 +407,17 @@ struct HostRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            SymbolTile(symbol: host.type.symbol, tint: host.active ? Theme.accent : Color(white: 0.3), size: 34)
-            VStack(alignment: .leading, spacing: 2) {
-                HStack {
-                    Text(host.displayName).font(.headline).lineLimit(1)
-                    if isYou { Text("THIS IPHONE").badgeStyle(Theme.mint) }
-                }
-                Text(showsProfile ? "\(host.type.label) · \(profileName)" : host.type.caption).font(.caption).foregroundStyle(.secondary)
+            SymbolTile(symbol: host.type.symbol, tint: host.active ? Theme.accent : Color(.systemGray), size: 30)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(host.displayName).lineLimit(1)
+                Text([isYou ? "This iPhone" : host.type.label, showsProfile ? profileName : nil].compactMap { $0 }.joined(separator: " · "))
+                    .font(.footnote).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
-            if host.active { Text("ACTIVE").badgeStyle(Theme.accent) }
+            if host.active { Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(Theme.accent) }
         }
         .contentShape(Rectangle())
+        .accessibilityAddTraits(host.active ? .isSelected : [])
     }
 }
 
@@ -449,10 +462,8 @@ struct ConnectionSection: View {
 }
 
 /// Before the dongle is connected: what the link is doing, and what to try.
-struct ConnectingCard: View {
+struct ConnectingView: View {
     @Environment(DongleModel.self) private var model
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var ripple = false
 
     private var link: DongleLink { model.link }
     private var failed: Bool {
@@ -461,43 +472,36 @@ struct ConnectingCard: View {
         default: false
         }
     }
-    private var tint: Color { failed ? Theme.danger : Theme.accent }
 
     var body: some View {
-        GlowCard(tint: tint) {
-            VStack(spacing: 18) {
-                ZStack {
-                    ForEach(0..<3) { ring in
-                        Circle()
-                            .stroke(tint.opacity(0.5), lineWidth: 1.5)
-                            .scaleEffect(ripple ? 2.4 : 0.8)
-                            .opacity(ripple ? 0 : 0.9)
-                            .animation(reduceMotion || failed ? nil : .easeOut(duration: 2.4).repeatForever(autoreverses: false).delay(Double(ring) * 0.8), value: ripple)
-                    }
-                    SymbolTile(symbol: failed ? "cable.connector.slash" : "dot.radiowaves.left.and.right", tint: tint, size: 72)
-                        .symbolEffect(.variableColor.iterative, isActive: !failed && !reduceMotion)
+        ScrollView {
+            VStack(spacing: 14) {
+                BandImage(size: 150).opacity(failed ? 0.6 : 1)
+                HStack(spacing: 8) {
+                    if !failed { ProgressView() }
+                    Text(link.isReady ? "Reading the dongle…" : link.state.title).font(.title2.weight(.semibold))
                 }
-                .frame(height: 160)
-                .onAppear { ripple = true }
-                VStack(spacing: 6) {
-                    Text(link.isReady ? "Reading the dongle…" : link.state.title)
-                        .font(.system(.title2, design: .rounded, weight: .bold))
-                    if let name = link.peripheralName { Text(name).font(.subheadline).foregroundStyle(.white.opacity(0.7)) }
+                if let name = link.peripheralName { Text(name).font(.subheadline).foregroundStyle(.secondary) }
+                Group {
                     if case .failed(let message) = link.state {
-                        Text(message).font(.callout).foregroundStyle(link.needsPairing ? Theme.warn : Theme.danger).multilineTextAlignment(.center)
+                        Text(message).foregroundStyle(link.needsPairing ? Theme.warn : Theme.danger)
                     } else if link.state == .searching {
                         Text("Make sure the dongle is powered and paired with this iPhone (Settings › Bluetooth › “\(DongleGATT.advertisedName)”).")
-                            .font(.callout).foregroundStyle(.white.opacity(0.7)).multilineTextAlignment(.center)
+                            .foregroundStyle(.secondary)
                     }
                     if let error = link.commandError { Text(error).font(.footnote).foregroundStyle(Theme.danger) }
                 }
+                .font(.callout)
+                .multilineTextAlignment(.center)
                 if failed {
-                    Button { link.reconnect() } label: { Label("Try again", systemImage: "arrow.clockwise").frame(maxWidth: .infinity) }
-                        .buttonStyle(.borderedProminent).tint(tint)
+                    Button { link.reconnect() } label: { Label("Try again", systemImage: "arrow.clockwise") }
+                        .buttonStyle(.borderedProminent)
+                        .padding(.top, 4)
                 }
             }
             .frame(maxWidth: .infinity)
-            .padding(24)
+            .padding(.horizontal, 32)
+            .padding(.top, 60)
         }
     }
 }

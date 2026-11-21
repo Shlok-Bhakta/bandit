@@ -35,7 +35,6 @@ struct FirmwareView: View {
                 }
             }
         }
-        .darkList()
         .navigationTitle("Firmware")
         .task { if updater.release == nil, !updater.checking { await updater.check() } }
         .onAppear { if updater.phase == .confirming { confirmInstall = true } }

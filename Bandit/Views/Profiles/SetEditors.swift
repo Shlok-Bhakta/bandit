@@ -45,7 +45,6 @@ struct MenuEditorView: View {
                 Text("Pinch, hold a moment and let go without turning (two buzzes), then write one letter on any surface within 6 s. A letter that isn't here gets one long buzz. The band often reads l, 1, i and | as each other: the menu treats them as l.")
             }
         }
-        .darkList()
         .navigationTitle("Letter menu")
         .toolbar { EditButton() }
     }
@@ -141,7 +140,6 @@ struct EverywhereView: View {
                 Text("Everywhere bindings work in every profile and win over its own. Flicks get you around: down goes back (home at the bottom, with home's buzz), up goes into the app in front. A binding for some kinds of host only (Any computer, say) leaves the others each profile's own. Firmware 0.17.")
             }
         }
-        .darkList()
         .navigationTitle("Everywhere")
         .toolbar { EditButton() }
     }
@@ -235,7 +233,6 @@ struct ImportReviewView: View {
                 }
             }
         }
-        .darkList()
         .navigationTitle("Import profiles")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }

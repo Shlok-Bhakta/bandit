@@ -23,7 +23,6 @@ struct PairingView: View {
                 }
             }
         }
-        .darkList()
         .navigationTitle("Pair a device")
     }
 

@@ -91,7 +91,6 @@ struct MergeView: View {
                      : "Merging changes only this iPhone's set. Send it to the dongle when you're happy with it.")
             }
         }
-        .darkList()
         .navigationTitle("Merge")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

@@ -70,13 +70,14 @@ struct DongleStatusAttributes: ActivityAttributes {
     var dongleName: String
 }
 
-/// The few colours both targets draw with (the app's Theme isn't in the extension).
+/// The few colours both targets draw with (the app's Theme isn't in the extension): the
+/// Cardputer's (firmware/bandit/src/cardputer.rs), as the app's are.
 enum ActivityPalette {
-    static let accent = Color(red: 0.38, green: 0.58, blue: 1.0)
-    static let mint = Color(red: 0.2, green: 0.85, blue: 0.65)
-    static let warn = Color(red: 1.0, green: 0.72, blue: 0.25)
-    static let danger = Color(red: 1.0, green: 0.38, blue: 0.42)
-    static let background = Color(red: 0.05, green: 0.06, blue: 0.12)
+    static let accent = Color(red: 0x60 / 255, green: 0x94 / 255, blue: 0xff / 255)
+    static let mint = Color(red: 0x34 / 255, green: 0xd3 / 255, blue: 0x99 / 255)
+    static let warn = Color(red: 0xff / 255, green: 0xb8 / 255, blue: 0x40 / 255)
+    static let danger = Color(red: 0xff / 255, green: 0x61 / 255, blue: 0x6b / 255)
+    static let background = Color(red: 0x07 / 255, green: 0x08 / 255, blue: 0x0d / 255)
 
     static func color(_ phase: DongleUpdateAttributes.Phase) -> Color {
         switch phase {

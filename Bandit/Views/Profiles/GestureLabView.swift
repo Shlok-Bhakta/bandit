@@ -75,7 +75,7 @@ struct GestureLabView: View {
                 }
             } footer: { Text("Counts cover the dongle log currently held by the app. Raw fields can reveal pressure or other undocumented values. Named gesture matches are hints; the fired bindings above confirm what ran.") }
         }
-        .darkList().navigationTitle("Gesture lab")
+        .navigationTitle("Gesture lab")
         .onAppear { started = true; refresh(force: true) }
         .onDisappear { started = false; model.link.send(.lab(false)) }
         .onChange(of: model.link.isReady) { _, _ in refresh(force: true) }
