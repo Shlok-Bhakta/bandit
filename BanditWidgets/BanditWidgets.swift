@@ -163,7 +163,7 @@ struct StatusLockScreen: View {
     }
 }
 
-/// The band: Meta's product render where tools/fetch-band-photo.sh put it (it isn't in git), or
+/// The band: Meta's product render (tools/fetch-band-photo.sh), or
 /// tools/render_band.py's.
 struct BandImage: View {
     let size: CGFloat

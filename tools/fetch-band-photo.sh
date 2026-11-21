@@ -1,7 +1,7 @@
 #!/bin/sh
 # Downloads the band's product render from Meta's store (the Sand band, a three-quarter view, on
 # a transparent background) into the widget's BandPhoto image set, cropped square at 60 pt.
-# It's Meta's image, so it's git-ignored: a checkout without it shows tools/render_band.py's band.
+# The result is committed; this re-fetches it (another angle: change media_id).
 set -eu
 cd "$(dirname "$0")/.."
 URL='https://lookaside.fbsbx.com/elementpath/media/?media_id=1616214870166974&version=1788253482&transcode_extension=png&resize_width=1600&resize_height=1600'
