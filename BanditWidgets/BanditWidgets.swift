@@ -137,9 +137,9 @@ struct StatusLockScreen: View {
             BandImage(size: 60)
             ProfileTitle(state: state)
             Spacer(minLength: 0)
-            VStack(alignment: .trailing, spacing: 8) {
-                BatteryLabel(battery: state.battery, charging: state.charging).font(.title3.weight(.semibold))
-                StatusPill(state: state, stale: stale)
+            HStack(spacing: 8) {
+                StatusDot(state: state, stale: stale)
+                BatteryLabel(battery: state.battery, charging: state.charging).font(.headline)
             }
         }
         .padding(.vertical, 14)
@@ -170,23 +170,24 @@ struct ProfileTitle: View {
     }
 }
 
-/// The band's state as a coloured dot and a word: Live, Searching, out of reach.
-struct StatusPill: View {
+/// The band's state as a coloured dot (green: live, amber: not), or a symbol when the dongle is out
+/// of reach or Bandit hasn't updated it in a while; VoiceOver reads the word.
+struct StatusDot: View {
     let state: DongleStatusAttributes.ContentState
     let stale: Bool
 
     var body: some View {
-        let good = !stale && state.connected && state.bandLive
-        let color = good ? ActivityPalette.mint : ActivityPalette.warn
-        HStack(spacing: 5) {
-            Circle().fill(color).frame(width: 6, height: 6)
-            Text(stale ? "Open Bandit" : state.connected ? state.bandState : "Out of reach").lineLimit(1)
+        Group {
+            if stale {
+                Image(systemName: "clock.badge.exclamationmark").foregroundStyle(ActivityPalette.warn)
+            } else if !state.connected {
+                Image(systemName: "antenna.radiowaves.left.and.right.slash").foregroundStyle(ActivityPalette.warn)
+            } else {
+                Circle().fill(state.bandLive ? ActivityPalette.mint : ActivityPalette.warn).frame(width: 9, height: 9)
+            }
         }
-        .font(.caption.weight(.semibold))
-        .foregroundStyle(color)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3)
-        .background(color.opacity(0.14), in: Capsule())
+        .font(.subheadline.weight(.semibold))
+        .accessibilityLabel(stale ? "Not updating: open Bandit" : state.connected ? state.bandState : "Out of reach")
     }
 }
 

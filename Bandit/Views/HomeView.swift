@@ -112,7 +112,7 @@ struct HomeView: View {
                  ? "Five is the most the dongle takes: forget one first."
                  : status.hosts.isEmpty
                  ? "Nothing is paired yet. Add your Mac, phone or TV to send it gestures."
-                 : "\(status.hosts.count) of 5. Tap one to send it gestures; on the band, open the letter menu and write p or l for the previous or next.")
+                 : "\(status.hosts.count) of 5 · Tap one to send it gestures.")
         }
     }
 
@@ -169,7 +169,7 @@ struct HeroCard: View {
                                 .lineLimit(1).minimumScaleFactor(0.6)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .contentTransition(.opacity)
-                            Label("on \(host.displayName)", systemImage: host.type.symbol)
+                            Label(host.displayName, systemImage: host.type.symbol)
                                 .font(.subheadline).foregroundStyle(light)
                         } else {
                             Text("NO DEVICE").font(.caption.weight(.semibold)).tracking(0.5).foregroundStyle(light)
@@ -183,8 +183,9 @@ struct HeroCard: View {
                         Text(description).font(.callout).foregroundStyle(light).lineLimit(2)
                     }
                     HStack(spacing: 6) {
-                        Circle().fill(BandState.color(status.band?.state)).frame(width: 7, height: 7)
-                        Text(status.band.map { BandState.describe($0.state) } ?? "No band")
+                        // The band's state as its colour alone (green: live); VoiceOver reads it.
+                        Circle().fill(BandState.color(status.band?.state)).frame(width: 8, height: 8)
+                            .accessibilityLabel(status.band.map { BandState.describe($0.state) } ?? "No band")
                         if let battery = status.band?.battery { BatteryLabel(percent: battery, charging: status.band?.charging == true) }
                     }
                     .font(.footnote.weight(.medium))
@@ -237,14 +238,13 @@ struct BatteryLabel: View {
 
     var body: some View {
         let low = percent <= 15 && !charging
-        Label {
-            Text("\(percent)%").monospacedDigit()
-        } icon: {
+        HStack(spacing: 4) {
             Image(systemName: charging ? "battery.100.bolt" : percent > 60 ? "battery.100" : percent > 25 ? "battery.50" : "battery.25")
+            Text("\(percent)%").monospacedDigit()
         }
-        .labelStyle(.titleAndIcon)
         .foregroundStyle(low ? AnyShapeStyle(Theme.danger) : AnyShapeStyle(.foreground))
-        .padding(.leading, 6)
+        .padding(.leading, 4)
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel("Band battery \(percent) percent\(charging ? ", charging" : "")")
     }
 }
