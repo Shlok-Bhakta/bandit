@@ -120,9 +120,6 @@ struct ProfileEditorView: View {
             } footer: {
                 Text("The id is what menu letters and profile: actions use (1–16 of a–z, 0–9 and -, but not next, previous, back, home or app). Renaming it updates them.")
             }
-            Section("Icon") {
-                SymbolPicker(symbol: optional(profile.symbol), tint: profile.wrappedValue.tint)
-            }
             Section {
                 Picker("Switch buzz", selection: Binding(get: { profile.wrappedValue.buzzName.map { "pattern:" + $0 } ?? "count:\(profile.wrappedValue.buzz ?? 1)" }, set: { value in
                     if value.hasPrefix("count:"), let count = Int(value.dropFirst(6)) { profile.wrappedValue.buzz = count; profile.wrappedValue.buzzName = nil }
@@ -190,10 +187,10 @@ struct ProfileEditorView: View {
                         .symbolEffect(.bounce, value: profile.wrappedValue.displaySymbol)
                     VStack(alignment: .leading, spacing: 4) {
                         TextField("Name", text: profile.name)
-                            .font(.system(.title2, design: .rounded, weight: .bold))
+                            .font(.title2.weight(.bold))
                             .submitLabel(.done)
                         HStack(spacing: 6) {
-                            Text(profile.wrappedValue.id).font(.caption.monospaced()).foregroundStyle(.white.opacity(0.6))
+                            Text(profile.wrappedValue.id).font(.caption.monospaced()).foregroundStyle(Theme.light(tint))
                             if edited { Text("EDITED").badgeStyle(.white) }
                             if isNew { Text("NEW").badgeStyle(.white) }
                         }
@@ -203,6 +200,7 @@ struct ProfileEditorView: View {
                     Text("At most 24 characters.").font(.caption).foregroundStyle(Theme.danger)
                 }
                 ColorSwatches(color: profile.color)
+                SymbolPicker(symbol: optional(profile.symbol), tint: tint)
             }
             .padding(16)
         }
@@ -497,34 +495,39 @@ struct BindingEditorView: View {
     }
 }
 
+/// The profile's icon: a row of suggestions, or any SF Symbol by name.
 struct SymbolPicker: View {
     @Binding var symbol: String
     let tint: Color
 
     var body: some View {
-        HStack {
-            Image(systemName: symbol.isEmpty ? GestureProfile.defaultSymbol : symbol)
-                .font(.title2).foregroundStyle(tint).frame(width: 40)
-            TextField("SF Symbol name", text: $symbol)
+        VStack(alignment: .leading, spacing: 10) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(ProfileSymbols.suggestions, id: \.self) { name in
+                        let selected = symbol == name
+                        Button { symbol = name } label: {
+                            Image(systemName: name)
+                                .font(.body.weight(.medium))
+                                .foregroundStyle(selected ? .white : Theme.light(tint))
+                                .frame(width: 38, height: 38)
+                                .background(selected ? tint : .white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(name)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                }
+            }
+            .scrollClipDisabled()
+            TextField("Or any SF Symbol by name", text: $symbol)
                 .font(.callout.monospaced())
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .background(.white.opacity(0.08), in: Capsule())
         }
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(ProfileSymbols.suggestions, id: \.self) { name in
-                    Button { symbol = name } label: {
-                        Image(systemName: name)
-                            .font(.title3)
-                            .frame(width: 40, height: 40)
-                            .background((symbol == name ? tint : Color.white).opacity(symbol == name ? 0.25 : 0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(name)
-                }
-            }
-            .padding(.vertical, 2)
-        }
+        .sensoryFeedback(.selection, trigger: symbol)
     }
 }
 

@@ -143,7 +143,6 @@ struct HomeView: View {
 /// The active device's profile, big: swipe it sideways for the previous or next profile.
 struct HeroCard: View {
     @Environment(DongleModel.self) private var model
-    @AppStorage(Appearance.glowKey) private var profileGlow = true
     let status: DongleStatus
     @State private var drag: CGFloat = 0
     @State private var swiped = 0
@@ -152,13 +151,13 @@ struct HeroCard: View {
         let host = status.activeHost
         let profileID = host?.profile ?? status.mode
         let profile = model.profile(id: profileID)
-        let tint = profileGlow ? profile?.tint ?? Theme.accent : Theme.accent
+        let tint = profile?.tint ?? Theme.accent
         let light = Theme.light(tint)
         let profiles = host.map { host in model.switchableProfiles.filter { $0.allows(host.type) } } ?? []
         let index = profiles.firstIndex { $0.id == profileID }
         TintCard(tint: tint) {
             VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .top, spacing: 8) {
+                HStack(alignment: .center, spacing: 8) {
                     VStack(alignment: .leading, spacing: 6) {
                         if let host {
                             Text(index.map { "PROFILE \($0 + 1) OF \(profiles.count)" } ?? "PROFILE")
@@ -180,7 +179,7 @@ struct HeroCard: View {
                     .offset(x: drag)
                     .animation(.spring(response: 0.35, dampingFraction: 0.8), value: profileID)
                     Spacer(minLength: 0)
-                    BandImage(size: 100).padding(.top, -8).padding(.trailing, -8)
+                    BandImage(size: 104).padding(.vertical, -10)
                 }
                 if host != nil, let description = profile?.description, !description.isEmpty {
                     Text(description).font(.callout).foregroundStyle(light).lineLimit(2)
@@ -196,7 +195,7 @@ struct HeroCard: View {
                 .foregroundStyle(light)
                 if host == nil {
                     Button { model.sheet = .pairing } label: { Label("Add a device", systemImage: "plus") }
-                        .buttonStyle(.borderedProminent).tint(tint)
+                        .glassButton(prominent: true).tint(tint)
                 }
             }
             .padding(20)
@@ -286,8 +285,7 @@ struct ProfileCarousel: View {
                             }
                             .frame(width: 92, alignment: .leading)
                             .padding(12)
-                            .background(selected ? Theme.tinted(profile.tint, 0.22) : Theme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(selected ? Theme.tinted(profile.tint, 0.45) : .clear, lineWidth: 1))
+                            .glass(selected ? profile.tint : nil, in: RoundedRectangle(cornerRadius: 20, style: .continuous), interactive: true)
                         }
                         .buttonStyle(PressableStyle())
                         .id(profile.id)
@@ -495,7 +493,7 @@ struct ConnectingView: View {
                 .multilineTextAlignment(.center)
                 if failed {
                     Button { link.reconnect() } label: { Label("Try again", systemImage: "arrow.clockwise") }
-                        .buttonStyle(.borderedProminent)
+                        .glassButton(prominent: true)
                         .padding(.top, 4)
                 }
             }

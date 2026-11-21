@@ -86,9 +86,16 @@ final class DongleUpdater {
     /// Keep reconnecting even if the screen stops polling.
     var needsLink: Bool { isStreaming || phase == .rebooting || phase == .probation }
 
+    /// A newer release than the dongle runs: offered everywhere.
     var updateAvailable: Bool {
         guard let release, let status = link.status else { return false }
-        return !release.isRunning(on: status)
+        return release.isNewer(than: status)
+    }
+
+    /// The release is older than what the dongle runs: only Firmware offers it, as a downgrade.
+    var olderAvailable: Bool {
+        guard let release, let status = link.status else { return false }
+        return !release.isRunning(on: status) && !release.isNewer(than: status)
     }
 
     var eta: TimeInterval? { rate > 0 ? Double(total - sent) / rate : nil }

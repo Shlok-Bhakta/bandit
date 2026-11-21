@@ -11,7 +11,6 @@ struct SettingsView: View {
 
     var body: some View {
         List {
-            AppearanceSection()
             Section("Dongle") {
                 NavigationLink { FirmwareView() } label: {
                     LabeledContent {
@@ -42,6 +41,7 @@ struct SettingsView: View {
                 InfoRow(label: "Profiles file", value: "Documents/\(ProfileStore.fileName)", monospaced: true)
             }
         }
+        .screenBackground()
         .navigationTitle("Settings")
         .confirmationDialog("Restart the dongle?", isPresented: $confirmReboot, titleVisibility: .visible) {
             Button("Restart", role: .destructive) { link.send(.reboot) }
@@ -127,7 +127,7 @@ struct TestKeysSection: View {
                         }
                         .frame(maxWidth: .infinity, minHeight: 44)
                     }
-                    .buttonStyle(.bordered)
+                    .glassButton()
                 }
             }
             .padding(.vertical, 4)
@@ -188,44 +188,5 @@ struct LogsView: View {
                     .disabled(link.logLines.isEmpty)
             }
         }
-    }
-}
-
-/// The app's look: its accent, and whether the Dongle tab's card takes the active profile's colour.
-struct AppearanceSection: View {
-    @AppStorage(Appearance.accentKey) private var accent = ""
-    @AppStorage(Appearance.glowKey) private var profileGlow = true
-
-    var body: some View {
-        Section {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
-                    swatch(name: "Blue", hex: "", color: Theme.blue)
-                    ForEach(Theme.profileColors.dropFirst(), id: \.hex) { swatch(name: $0.name, hex: $0.hex, color: Theme.color(hex: $0.hex) ?? Theme.blue) }
-                }
-                .padding(.vertical, 6)
-            }
-            Toggle(isOn: $profileGlow) {
-                Label { Text("Card in the profile's colour"); Text("As on the Cardputer's screen").font(.caption) } icon: { Image(systemName: "paintpalette") }
-            }
-        } header: {
-            Text("Appearance")
-        }
-    }
-
-    private func swatch(name: String, hex: String, color: Color) -> some View {
-        let selected = accent == hex
-        return Button { accent = hex } label: {
-            VStack(spacing: 6) {
-                Circle().fill(color)
-                    .frame(width: 30, height: 30)
-                    .padding(4)
-                    .overlay(Circle().strokeBorder(selected ? Color.primary : .clear, lineWidth: 2))
-                Text(name).font(.caption2).foregroundStyle(selected ? .primary : .secondary)
-            }
-        }
-        .buttonStyle(PressableStyle())
-        .accessibilityLabel("\(name) accent")
-        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

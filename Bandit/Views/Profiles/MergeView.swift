@@ -65,14 +65,19 @@ struct MergeView: View {
                 } else {
                     Label("The merged set is valid", systemImage: "checkmark.shield.fill").foregroundStyle(Theme.mint)
                 }
+            }
+            Section {
                 Button {
                     model.applyMerge(request)
                     onFinish()
                 } label: {
                     Label("Merge", systemImage: "arrow.triangle.merge").frame(maxWidth: .infinity).fontWeight(.semibold)
                 }
-                .buttonStyle(.borderedProminent)
+                .glassButton(prominent: true)
+                .controlSize(.large)
+                .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
                 .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
                 if fromDongle, problem == nil {
                     Button {
                         model.applyMerge(request)
@@ -81,9 +86,12 @@ struct MergeView: View {
                     } label: {
                         Label("Merge and send to the dongle", systemImage: "arrow.up.circle").frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.bordered)
+                    .glassButton()
+                    .controlSize(.large)
                     .disabled(!model.link.isReady || model.uploader.isBusy)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
                     .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
                 }
             } footer: {
                 Text(fromDongle
@@ -91,6 +99,7 @@ struct MergeView: View {
                      : "Merging changes only this iPhone's set. Send it to the dongle when you're happy with it.")
             }
         }
+        .screenBackground()
         .navigationTitle("Merge")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

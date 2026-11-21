@@ -112,32 +112,18 @@ struct StatusLiveActivity: Widget {
             StatusLockScreen(state: context.state, stale: context.isStale)
                 .activityBackgroundTint(ActivityPalette.background.opacity(0.92))
                 .activitySystemActionForegroundColor(.white)
-        } dynamicIsland: { context in
-            let state = context.state
-            let tint = state.connected ? ActivityPalette.accent : ActivityPalette.danger
-            return DynamicIsland {
-                DynamicIslandExpandedRegion(.leading) {
-                    BandImage(size: 52).padding(.leading, 2)
-                }
-                DynamicIslandExpandedRegion(.trailing) {
-                    VStack(alignment: .trailing, spacing: 6) {
-                        BatteryLabel(battery: state.battery, charging: state.charging).font(.callout.weight(.semibold))
-                        StatusPill(state: state, stale: context.isStale)
-                    }
-                    .padding(.trailing, 4)
-                    .frame(maxHeight: .infinity)
-                }
-                DynamicIslandExpandedRegion(.center) {
-                    ProfileTitle(state: state).frame(maxWidth: .infinity, alignment: .leading)
-                }
+        } dynamicIsland: { _ in
+            // Lock Screen only: nothing in the Dynamic Island (ActivityKit asks for its views, so
+            // they're empty).
+            DynamicIsland {
+                DynamicIslandExpandedRegion(.center) { EmptyView() }
             } compactLeading: {
-                Image(systemName: state.hostSymbol).foregroundStyle(tint)
+                EmptyView()
             } compactTrailing: {
-                Text(state.profileName).lineLimit(1).frame(maxWidth: 64).foregroundStyle(tint)
+                EmptyView()
             } minimal: {
-                Image(systemName: state.connected ? state.profileSymbol : "cable.connector.slash").foregroundStyle(tint)
+                EmptyView()
             }
-            .keylineTint(tint)
         }
     }
 }

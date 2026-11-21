@@ -18,7 +18,6 @@ struct BanditApp: App {
 struct RootView: View {
     @Environment(DongleModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
-    @AppStorage(Appearance.accentKey) private var accent = ""
 
     var body: some View {
         @Bindable var model = model
@@ -36,8 +35,6 @@ struct RootView: View {
                 .badge(model.updater.updateAvailable ? 1 : 0)
                 .tag(DongleModel.Tab.settings)
         }
-        // A new accent redraws everything (Theme.accent is read as views draw).
-        .id(accent)
         .tint(Theme.accent)
         .overlay(alignment: .top) { ToastView(toast: model.toast) }
         .onAppear { model.link.setActive(scenePhase == .active) }

@@ -371,7 +371,7 @@ struct ChordEditor: View {
                 } label: {
                     Text(modifier.symbol).font(.title3).frame(maxWidth: .infinity, minHeight: 32)
                 }
-                .buttonStyle(.bordered)
+                .glassButton()
                 .tint(on ? Theme.accent : .gray)
                 .accessibilityLabel("\(modifier.name) \(on ? "on" : "off")")
             }
@@ -380,7 +380,7 @@ struct ChordEditor: View {
             HStack {
                 ForEach(Self.quickKeys, id: \.self) { key in
                     Button(key) { set(modifiers: parts.modifiers, key: key) }
-                        .buttonStyle(.bordered)
+                        .glassButton()
                         .font(.caption.monospaced())
                 }
             }

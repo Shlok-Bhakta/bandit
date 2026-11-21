@@ -35,6 +35,7 @@ struct FirmwareView: View {
                 }
             }
         }
+        .screenBackground()
         .navigationTitle("Firmware")
         .task { if updater.release == nil, !updater.checking { await updater.check() } }
         .onAppear { if updater.phase == .confirming { confirmInstall = true } }
@@ -103,6 +104,8 @@ struct DongleUpdateSection: View {
         if let status = link.status {
             if release.isRunning(on: status) {
                 Label("The dongle runs this build", systemImage: "checkmark.circle").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+            } else if updater.olderAvailable {
+                Label("The dongle runs a newer build: \(status.firmware) · \(status.buildID)", systemImage: "checkmark.circle").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
             } else {
                 Label("Update available: the dongle runs \(status.firmware) · \(status.buildID)", systemImage: "arrow.down.circle.fill")
                     .font(.footnote.weight(.semibold)).foregroundStyle(Theme.mint)
@@ -110,14 +113,15 @@ struct DongleUpdateSection: View {
         } else {
             Text("Connect the dongle to compare.").font(.footnote).foregroundStyle(.secondary)
         }
-        if updater.updateAvailable, !updater.isBusy, ![.probation, .confirming].contains(updater.phase) {
+        if updater.updateAvailable || updater.olderAvailable, !updater.isBusy, ![.probation, .confirming].contains(updater.phase) {
+            let older = updater.olderAvailable
             Button {
                 Task { await updater.download() }
             } label: {
-                Label("Install \(release.version)…", systemImage: "arrow.down.to.line.circle.fill").frame(maxWidth: .infinity)
+                Label(older ? "Go back to \(release.version)…" : "Install \(release.version)…",
+                      systemImage: older ? "arrow.uturn.backward.circle" : "arrow.down.to.line.circle.fill").frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(Theme.warn)
+            .glassButton(prominent: !older)
             .disabled(!link.isReady || link.status?.update.map { $0.state == "receiving" || $0.state == "verifying" } == true)
         }
     }
@@ -175,7 +179,7 @@ struct DongleUpdateSection: View {
     private var cancelButton: some View {
         VStack(alignment: .leading, spacing: 4) {
             Button(role: .destructive) { updater.cancel() } label: { Label("Cancel update", systemImage: "xmark.circle") }
-                .buttonStyle(.bordered)
+                .glassButton()
             Text("Cancelling is safe: the dongle keeps its current firmware.").font(.caption2).foregroundStyle(.secondary)
         }
     }

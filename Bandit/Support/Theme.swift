@@ -1,11 +1,12 @@
 import SwiftUI
 import UIKit
 
-/// Bandit's look: iOS's own (grouped lists, system greys) in the Cardputer's colours
-/// (firmware/bandit/src/cardputer.rs), so the app and the dongle's screen agree.
+/// Bandit's look: iOS's own (grouped lists, Liquid Glass) over a Catppuccin Mocha backdrop, in
+/// the Cardputer's colours (firmware/bandit/src/cardputer.rs) so the app and the dongle's screen
+/// agree.
 enum Theme {
-    /// The app's accent: the one picked in Settings › Appearance, else blue.
-    static var accent: Color { color(hex: UserDefaults.standard.string(forKey: Appearance.accentKey)) ?? blue }
+    /// The app's one accent: the Cardputer's blue.
+    static let accent = blue
     static let blue = rgb(0x6094ff)
     static let mint = rgb(0x34d399)
     static let warn = rgb(0xffb840)
@@ -14,7 +15,13 @@ enum Theme {
     /// The Cardputer's background, which its tinted card is mixed over.
     static let ink = rgb(0x07080d)
     static let card = Color(.secondarySystemGroupedBackground)
-    static let background = Color(.systemGroupedBackground)
+
+    /// Catppuccin Mocha (catppuccin.com/palette).
+    enum Mocha {
+        static let crust = rgb(0x11111b), mantle = rgb(0x181825), base = rgb(0x1e1e2e)
+        static let mauve = rgb(0xcba6f7), blue = rgb(0x89b4fa), sapphire = rgb(0x74c7ec)
+        static let teal = rgb(0x94e2d5), pink = rgb(0xf5c2e7), lavender = rgb(0xb4befe)
+    }
 
     /// A colour as the Cardputer's card draws it: `amount` of it over its background (0.22 the
     /// card, 0.45 its edge).
@@ -23,7 +30,7 @@ enum Theme {
     /// A colour halfway to white: the Cardputer's labels on its card.
     static func light(_ tint: Color) -> Color { tint.mix(with: .white, by: 0.55) }
 
-    private static func rgb(_ value: UInt32) -> Color {
+    fileprivate static func rgb(_ value: UInt32) -> Color {
         Color(red: Double(value >> 16 & 0xFF) / 255, green: Double(value >> 8 & 0xFF) / 255, blue: Double(value & 0xFF) / 255)
     }
 
@@ -39,24 +46,6 @@ enum Theme {
         text.removeFirst()
         guard text.count == 6, let value = UInt32(text, radix: 16) else { return nil }
         return Color(red: Double(value >> 16 & 0xFF) / 255, green: Double(value >> 8 & 0xFF) / 255, blue: Double(value & 0xFF) / 255)
-    }
-}
-
-/// A grouped section outside a List: a title over a rounded card, as a List's would look.
-struct Card<Content: View>: View {
-    var title: String?
-    @ViewBuilder var content: Content
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if let title {
-                Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).padding(.leading, 4)
-            }
-            VStack(alignment: .leading, spacing: 12) { content }
-                .padding(16)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Theme.card, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        }
     }
 }
 
@@ -86,31 +75,64 @@ extension View {
             .foregroundStyle(color)
     }
 
+    /// The backdrop behind a screen (a List's or Form's own background hidden).
     func screenBackground() -> some View {
-        background(Theme.background.ignoresSafeArea())
+        scrollContentBackground(.hidden).background(Backdrop().ignoresSafeArea())
+    }
+
+    /// Liquid Glass in `shape` (a material before iOS 26), tinted.
+    @ViewBuilder func glass(_ tint: Color? = nil, in shape: some Shape = RoundedRectangle(cornerRadius: 22, style: .continuous), interactive: Bool = false) -> some View {
+        if #available(iOS 26, *) {
+            let glass = tint.map { Glass.regular.tint($0.opacity(0.32)) } ?? .regular
+            glassEffect(interactive ? glass.interactive() : glass, in: shape)
+        } else {
+            background(tint.map { AnyShapeStyle(Theme.tinted($0, 0.22)) } ?? AnyShapeStyle(.regularMaterial), in: shape)
+        }
+    }
+
+    /// A glass button (bordered before iOS 26); `prominent` fills it with the tint.
+    @ViewBuilder func glassButton(prominent: Bool = false) -> some View {
+        if #available(iOS 26, *) {
+            if prominent { buttonStyle(.glassProminent) } else { buttonStyle(.glass) }
+        } else {
+            if prominent { buttonStyle(.borderedProminent) } else { buttonStyle(.bordered) }
+        }
     }
 }
 
-/// What Settings › Appearance changes (UserDefaults: nothing secret).
-enum Appearance {
-    static let accentKey = "appearance.accent"
-    /// The Dongle tab's card takes the active profile's colour (else the accent's).
-    static let glowKey = "appearance.profileGlow"
+/// Catppuccin Mocha's dark base with its colours glowing faintly in from the corners: what the
+/// glass shows through. Still: it doesn't move.
+struct Backdrop: View {
+    var body: some View {
+        let m = Theme.Mocha.self
+        let dim = { (color: Color, amount: Double) in m.crust.mix(with: color, by: amount) }
+        if #available(iOS 18, *) {
+            MeshGradient(width: 3, height: 3, points: [
+                [0, 0], [0.5, 0], [1, 0],
+                [0, 0.45], [0.55, 0.5], [1, 0.4],
+                [0, 1], [0.5, 1], [1, 1],
+            ], colors: [
+                dim(m.mauve, 0.34), dim(m.lavender, 0.16), dim(m.blue, 0.3),
+                dim(m.base, 0.9), m.crust, dim(m.sapphire, 0.14),
+                dim(m.pink, 0.12), dim(m.teal, 0.14), m.crust,
+            ])
+        } else {
+            LinearGradient(colors: [dim(m.mauve, 0.3), m.crust, dim(m.teal, 0.12)], startPoint: .topLeading, endPoint: .bottomTrailing)
+        }
+    }
 }
 
-/// A card in a colour, as the Cardputer draws its home card: the colour a fifth of the way over
-/// the background, a thin edge of it.
+/// A card in a colour: tinted Liquid Glass, as the Cardputer's home card is tinted with the
+/// profile's colour (the colour a fifth of the way over its background before iOS 26).
 struct TintCard<Content: View>: View {
     var tint: Color
-    var cornerRadius: CGFloat = 26
+    var cornerRadius: CGFloat = 28
     @ViewBuilder var content: Content
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         content
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.tinted(tint, 0.22), in: shape)
-            .overlay(shape.strokeBorder(Theme.tinted(tint, 0.45), lineWidth: 1))
+            .glass(tint, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
     }
 }
 

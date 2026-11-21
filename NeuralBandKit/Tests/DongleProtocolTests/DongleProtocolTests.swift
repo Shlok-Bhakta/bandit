@@ -153,6 +153,13 @@ import Testing
 }
 
 @Suite struct DongleReleaseTests {
+    @Test func versionsCompareByNumber() {
+        #expect(DongleRelease.compare("0.24.10", "0.24.9") == .orderedDescending)
+        #expect(DongleRelease.compare("0.24.7", "0.24.8") == .orderedAscending)
+        #expect(DongleRelease.compare("0.24", "0.24.0") == .orderedSame)
+        #expect(DongleRelease.compare("1.0.0", "0.99.99") == .orderedDescending)
+    }
+
     @Test func decodesAndResolvesRelativeFiles() throws {
         let json = #"{"version":"0.6.0","id":"3fa2c1d0","file":"bandit-3fa2c1d0.banditfw","size":1650000,"sha256":"ab","notes":"…","flasher":"bandit-3fa2c1d0-flasher.html"}"#
         let index = try #require(DongleRelease.indexURL(host: "my-mac.example.ts.net"))

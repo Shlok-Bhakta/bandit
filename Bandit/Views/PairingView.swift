@@ -23,6 +23,7 @@ struct PairingView: View {
                 }
             }
         }
+        .screenBackground()
         .navigationTitle("Pair a device")
     }
 
@@ -58,7 +59,7 @@ struct PairingView: View {
                 } label: {
                     Label("Open a 2-minute pairing window", systemImage: "dot.radiowaves.left.and.right").frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
+                .glassButton(prominent: true)
                 .listRowBackground(Color.clear)
                 .disabled(status.hosts.count >= 5)
             } footer: {

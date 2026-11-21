@@ -19,6 +19,7 @@ struct SyncBar: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
+        .screenBackground()
         .animation(.spring(response: 0.4, dampingFraction: 0.85), value: content?.id)
         .sheet(isPresented: $reviewing) { NavigationStack { ChangesView() } }
         .confirmationDialog("Replace the dongle's set with this iPhone's?", isPresented: $confirmReplace, titleVisibility: .visible) {
@@ -120,12 +121,12 @@ struct SyncBar: View {
             .buttonStyle(.plain)
             if let secondary = content.secondary {
                 Button(secondary.title) { run(secondary.action) }
-                    .buttonStyle(.bordered).tint(.gray).controlSize(.small)
+                    .glassButton().tint(.gray).controlSize(.small)
                     .fixedSize()
             }
             if let primary = content.primary {
                 Button { run(primary.action) } label: { Text(primary.title).fontWeight(.semibold).padding(.horizontal, 4) }
-                    .buttonStyle(.borderedProminent).tint(content.tint).controlSize(.small)
+                    .glassButton(prominent: true).tint(content.tint).controlSize(.small)
                     .fixedSize()
                     .disabled(content.disabled || !model.link.isReady)
             }

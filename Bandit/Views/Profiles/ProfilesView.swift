@@ -83,6 +83,7 @@ struct ProfilesView: View {
             dongleSection
             fileSection
         }
+        .screenBackground()
         .navigationTitle("Profiles")
         .navigationDestination(for: ProfileRoute.self) { route in
             switch route {

@@ -471,6 +471,25 @@ public struct DongleRelease: Decodable, Equatable, Sendable {
 
     /// The build IDs are hex prefixes; compare them case-insensitively.
     public func isRunning(on status: DongleStatus) -> Bool { id.lowercased() == status.buildID.lowercased() }
+
+    /// Whether this release is newer than what `status` runs: a higher version, or the same one
+    /// built again. An older one (a test, or a release taken back) isn't offered as an update.
+    public func isNewer(than status: DongleStatus) -> Bool {
+        guard !isRunning(on: status) else { return false }
+        return Self.compare(version, status.firmware) != .orderedAscending
+    }
+
+    /// Dotted versions compared number by number ("0.24.10" is after "0.24.9"); text that isn't a
+    /// number counts as 0.
+    public static func compare(_ a: String, _ b: String) -> ComparisonResult {
+        let parts = { (text: String) in text.split(separator: ".").map { Int($0.prefix { $0.isNumber }) ?? 0 } }
+        let (x, y) = (parts(a), parts(b))
+        for i in 0..<max(x.count, y.count) {
+            let (p, q) = (i < x.count ? x[i] : 0, i < y.count ? y[i] : 0)
+            if p != q { return p < q ? .orderedAscending : .orderedDescending }
+        }
+        return .orderedSame
+    }
 }
 
 // MARK: update stream
