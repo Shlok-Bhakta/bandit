@@ -59,7 +59,7 @@ final class LiveActivities {
         case .rebooting:
             state = .init(phase: .restarting, progress: 1, detail: "Restarting into the new firmware")
         case .probation:
-            state = .init(phase: .restarting, progress: 1, detail: "Running; confirmed after about a minute")
+            state = .init(phase: .restarting, progress: 1, detail: "Running; confirmed after about two minutes")
         case .installed:
             state = .init(phase: .done, progress: 1, detail: "The dongle runs \(version)")
         case .rolledBack:

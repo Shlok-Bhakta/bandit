@@ -19,7 +19,7 @@ struct FirmwareView: View {
                     InfoRow(label: "Firmware", value: "\(status.firmware) · \(status.buildID)", monospaced: true)
                     InfoRow(label: "Slot", value: status.slot, monospaced: true)
                     if status.onProbation {
-                        Label("On probation: the new firmware is confirmed after about a minute of healthy running. A crash before then rolls back.", systemImage: "hourglass")
+                        Label("On probation: the new firmware is confirmed after about two minutes of healthy running. A crash before then rolls back.", systemImage: "hourglass")
                             .font(.footnote).foregroundStyle(Theme.warn)
                     }
                     InfoRow(label: "Uptime", value: Duration.seconds(status.uptime).formatted(.time(pattern: .hourMinuteSecond)))
@@ -44,7 +44,7 @@ struct FirmwareView: View {
             Button("Install") { updater.install() }
             Button("Cancel", role: .cancel) { updater.cancelConfirmation() }
         } message: {
-            Text("The app sends the package to the dongle over Bluetooth. The dongle verifies its signature and refuses anything that isn't signed for it. It keeps its current firmware and rolls back automatically if the new one doesn't start, or crashes in its first minute. Keep the phone close to the dongle.")
+            Text("The app sends the package to the dongle over Bluetooth. The dongle verifies its signature and refuses anything that isn't signed for it. It keeps its current firmware and rolls back automatically if the new one doesn't start, or crashes in its first two minutes. Keep the phone close to the dongle.")
         }
         .sheet(item: $updater.flasherFile) { file in ShareSheet(url: file.url) }
     }
@@ -92,7 +92,7 @@ struct DongleUpdateSection: View {
         } header: {
             Text("Firmware update")
         } footer: {
-            Text("Releases come from the release host on your Tailscale network. The app checks the download's SHA-256 against the release index; the dongle checks its signature and keeps its current firmware until the new one has run healthily for about a minute. The Chrome flasher is a single web page that flashes the dongle over USB from desktop Chrome: AirDrop it to a laptop if Bluetooth updates don't work.")
+            Text("Releases come from the release host on your Tailscale network. The app checks the download's SHA-256 against the release index; the dongle checks its signature and keeps its current firmware until the new one has run healthily for about two minutes. The Chrome flasher is a single web page that flashes the dongle over USB from desktop Chrome: AirDrop it to a laptop if Bluetooth updates don't work.")
         }
     }
 
@@ -154,7 +154,7 @@ struct DongleUpdateSection: View {
         case .rebooting:
             HStack { ProgressView().controlSize(.small); Text("Rebooting… the dongle restarts into the new firmware and reconnects by itself.").font(.callout) }
         case .probation:
-            Label("The new firmware runs (\(link.status?.buildID ?? "?")). It's confirmed after about a minute of healthy running; a crash before then rolls back.", systemImage: "hourglass")
+            Label("The new firmware runs (\(link.status?.buildID ?? "?")). It's confirmed after about two minutes of healthy running; a crash before then rolls back.", systemImage: "hourglass")
                 .font(.callout).foregroundStyle(Theme.warn)
         case .installed:
             Label("Installed: the dongle runs \(link.status.map { "\($0.firmware) · \($0.buildID)" } ?? "the new firmware").", systemImage: "checkmark.seal.fill")
