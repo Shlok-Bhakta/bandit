@@ -109,7 +109,7 @@ struct UpdateLockScreen: View {
 struct StatusLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: DongleStatusAttributes.self) { context in
-            StatusLockScreen(name: context.attributes.dongleName, state: context.state, stale: context.isStale)
+            StatusLockScreen(state: context.state, stale: context.isStale)
                 .activityBackgroundTint(ActivityPalette.background.opacity(0.92))
                 .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
@@ -117,23 +117,18 @@ struct StatusLiveActivity: Widget {
             let tint = state.connected ? ActivityPalette.accent : ActivityPalette.danger
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    Label(state.hostName, systemImage: state.hostSymbol)
-                        .font(.caption.weight(.semibold)).lineLimit(1)
-                        .foregroundStyle(tint)
-                        .padding(.leading, 4)
+                    BandImage(size: 52).padding(.leading, 2)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    BatteryLabel(battery: state.battery, charging: state.charging)
-                        .font(.caption.weight(.semibold))
-                        .padding(.trailing, 4)
+                    VStack(alignment: .trailing, spacing: 6) {
+                        BatteryLabel(battery: state.battery, charging: state.charging).font(.callout.weight(.semibold))
+                        StatusPill(state: state, stale: context.isStale)
+                    }
+                    .padding(.trailing, 4)
+                    .frame(maxHeight: .infinity)
                 }
                 DynamicIslandExpandedRegion(.center) {
-                    Label(state.profileName, systemImage: state.profileSymbol).font(.headline).lineLimit(1)
-                }
-                DynamicIslandExpandedRegion(.bottom) {
-                    Text(state.connected ? "Band: \(state.bandState)" : "The dongle is out of reach")
-                        .font(.caption)
-                        .foregroundStyle(state.bandLive ? ActivityPalette.mint : ActivityPalette.warn)
+                    ProfileTitle(state: state).frame(maxWidth: .infinity, alignment: .leading)
                 }
             } compactLeading: {
                 Image(systemName: state.hostSymbol).foregroundStyle(tint)
@@ -148,29 +143,73 @@ struct StatusLiveActivity: Widget {
 }
 
 struct StatusLockScreen: View {
-    let name: String
     let state: DongleStatusAttributes.ContentState
     let stale: Bool
 
     var body: some View {
         HStack(spacing: 14) {
-            Image(systemName: state.profileSymbol)
-                .font(.title2)
-                .foregroundStyle(ActivityPalette.accent)
-                .frame(width: 48, height: 48)
-                .background(ActivityPalette.accent.opacity(0.18), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            VStack(alignment: .leading, spacing: 3) {
-                Text(state.profileName).font(.headline)
-                Label(state.hostName, systemImage: state.hostSymbol).font(.subheadline).foregroundStyle(.secondary)
-                Text(stale ? "Not updating: open Bandit" : state.connected ? "Band: \(state.bandState)" : "\(name) is out of reach")
-                    .font(.caption)
-                    .foregroundStyle(stale || !state.connected ? ActivityPalette.warn : state.bandLive ? ActivityPalette.mint : ActivityPalette.warn)
-            }
+            BandImage(size: 60)
+            ProfileTitle(state: state)
             Spacer(minLength: 0)
-            BatteryLabel(battery: state.battery, charging: state.charging).font(.subheadline.weight(.semibold))
+            VStack(alignment: .trailing, spacing: 8) {
+                BatteryLabel(battery: state.battery, charging: state.charging).font(.title3.weight(.semibold))
+                StatusPill(state: state, stale: stale)
+            }
         }
-        .padding(16)
+        .padding(.vertical, 14)
+        .padding(.horizontal, 16)
         .foregroundStyle(.white)
+    }
+}
+
+/// The band (tools/render_band.py renders it).
+struct BandImage: View {
+    let size: CGFloat
+
+    var body: some View {
+        Image("Band").resizable().interpolation(.high).scaledToFit().frame(width: size, height: size)
+    }
+}
+
+/// The profile in front, and the host it types into.
+struct ProfileTitle: View {
+    let state: DongleStatusAttributes.ContentState
+
+    var body: some View {
+        // The two icons in one column, so the names line up.
+        Grid(alignment: .leading, horizontalSpacing: 7, verticalSpacing: 4) {
+            GridRow {
+                Image(systemName: state.profileSymbol).foregroundStyle(ActivityPalette.accent).gridColumnAlignment(.center)
+                Text(state.profileName).lineLimit(1)
+            }
+            .font(.title3.weight(.semibold))
+            GridRow {
+                Image(systemName: state.hostSymbol)
+                Text(state.hostName).lineLimit(1)
+            }
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// The band's state as a coloured dot and a word: Live, Searching, out of reach.
+struct StatusPill: View {
+    let state: DongleStatusAttributes.ContentState
+    let stale: Bool
+
+    var body: some View {
+        let good = !stale && state.connected && state.bandLive
+        let color = good ? ActivityPalette.mint : ActivityPalette.warn
+        HStack(spacing: 5) {
+            Circle().fill(color).frame(width: 6, height: 6)
+            Text(stale ? "Open Bandit" : state.connected ? state.bandState : "Out of reach").lineLimit(1)
+        }
+        .font(.caption.weight(.semibold))
+        .foregroundStyle(color)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(color.opacity(0.14), in: Capsule())
     }
 }
 
