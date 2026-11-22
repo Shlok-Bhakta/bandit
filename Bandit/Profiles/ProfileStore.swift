@@ -182,6 +182,20 @@ final class ProfileStore {
         return set.profiles.count - 1
     }
 
+    /// A phone profile for the iPhone's Camera app, which takes a photo (or starts and stops a
+    /// video) on Volume up, like a Bluetooth shutter remote. The dial is left off: a turn would shoot.
+    func addCameraProfile() -> Int {
+        set.profiles.append(GestureProfile(
+            id: set.unusedID("camera"), name: "Camera", buzz: 1, hosts: ["phone"],
+            gestures: [ProfileGesture.indexHold.rawValue: .action("menu"),
+                       ProfileGesture.indexDoubleTap.rawValue: .action("media:volumeUp"),
+                       ProfileGesture.middleDoubleTap.rawValue: .action("media:volumeUp"),
+                       ProfileGesture.middleHold.rawValue: .action("media:voice")],
+            description: "Open Camera on the iPhone, then double-tap to take a photo, or to start and stop a video.",
+            symbol: "camera.fill", color: "#ff7ac6"))
+        return set.profiles.count - 1
+    }
+
     func duplicate(_ index: Int) {
         guard set.profiles.indices.contains(index), set.profiles.count < ProfileFormat.maxProfiles else { return }
         let original = set.profiles[index]

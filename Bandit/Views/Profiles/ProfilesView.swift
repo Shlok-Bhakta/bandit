@@ -43,7 +43,10 @@ struct ProfilesView: View {
                 .onMove { store.set.profiles.move(fromOffsets: $0, toOffset: $1) }
                 .onDelete { store.delete(at: $0) }
                 if store.set.profiles.count < ProfileFormat.maxProfiles {
-                    Button { _ = store.addProfile() } label: { Label("New profile", systemImage: "plus.circle") }
+                    Menu {
+                        Button { _ = store.addProfile() } label: { Label("Blank", systemImage: "square.dashed") }
+                        Button { _ = store.addCameraProfile() } label: { Label("Camera shutter", systemImage: "camera") }
+                    } label: { Label("New profile", systemImage: "plus.circle") }
                 }
             } header: {
                 Text("Profiles (\(store.set.profiles.count) of \(ProfileFormat.maxProfiles))")
