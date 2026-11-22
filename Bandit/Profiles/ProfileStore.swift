@@ -182,17 +182,20 @@ final class ProfileStore {
         return set.profiles.count - 1
     }
 
-    /// A phone profile for the iPhone's Camera app, which takes a photo (or starts and stops a
-    /// video) on Volume up, like a Bluetooth shutter remote. The dial is left off: a turn would shoot.
+    /// A phone mode for the iPhone's Camera app, which takes a photo (or starts and stops a video)
+    /// on Volume up, like a Bluetooth shutter remote. Only small gestures: an index tap is the
+    /// shutter (at once, as no double tap is bound) with a tick on the wrist; a middle double tap
+    /// leaves. The dial and swipes are off. It gets the first free menu letter of f, k and o.
     func addCameraProfile() -> Int {
+        let id = set.unusedID("camera")
         set.profiles.append(GestureProfile(
-            id: set.unusedID("camera"), name: "Camera", buzz: 1, hosts: ["phone"],
-            gestures: [ProfileGesture.indexHold.rawValue: .action("menu"),
-                       ProfileGesture.indexDoubleTap.rawValue: .action("media:volumeUp"),
-                       ProfileGesture.middleDoubleTap.rawValue: .action("media:volumeUp"),
-                       ProfileGesture.middleHold.rawValue: .action("media:voice")],
-            description: "Open Camera on the iPhone, then double-tap to take a photo, or to start and stop a video.",
+            id: id, name: "Camera", buzz: 1, hosts: ["phone"],
+            gestures: [ProfileGesture.indexTap.rawValue: .byHost(["default": "media:volumeUp", "buzz": "tick"]),
+                       ProfileGesture.indexHold.rawValue: .action("menu"),
+                       ProfileGesture.middleDoubleTap.rawValue: .action("profile:back")],
+            description: "Open Camera on the iPhone. Tap index and thumb to take a photo, or to start and stop a video; double-tap the middle finger to leave.",
             symbol: "camera.fill", color: "#ff7ac6"))
+        if let letter = ["f", "k", "o"].first(where: { set.menu[$0] == nil }) { set.menu[letter] = "profile:\(id)" }
         return set.profiles.count - 1
     }
 
