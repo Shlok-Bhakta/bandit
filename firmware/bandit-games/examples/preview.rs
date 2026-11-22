@@ -93,19 +93,26 @@ fn main() {
     let mut arcade = Arcade::new(12);
     arcade.step(33);
     save(&arcade, &dir, "0-picker");
-    for game in 0..7 {
+    for game in 0..bandit_games::GAMES.len() {
         if game > 0 { arcade.input(Input::Swipe(Dir::Right)); run(&mut arcade, 12, |_| None); save(&arcade, &dir, &format!("{game}-picker")); }
         arcade.input(tap);
         arcade.set_tilt(Some(0.0));
         arcade.step(33);
         save(&arcade, &dir, &format!("{game}-a"));
-        match game {
-            0 => run(&mut arcade, 45, |i| (i % 9 == 0).then_some(tap)),
-            1 => run(&mut arcade, 40, |i| (i % 4 == 0).then_some(Input::Swipe([Dir::Left, Dir::Down, Dir::Right, Dir::Down][(i / 4 % 4) as usize]))),
-            2 => run(&mut arcade, 160, |i| match i { 0 => Some(Input::Swipe(Dir::Left)), 30 => Some(Input::Swipe(Dir::Up)), 70 => Some(Input::Swipe(Dir::Left)), _ => None }),
-            3 => run(&mut arcade, 30, |i| match i { 0 => Some(Input::Pinch(true)), 1..=13 => Some(Input::Dial(1)), _ => None }),
-            4 => { run(&mut arcade, 20, |i| (i < 4).then_some(Input::Dial(-1))); run(&mut arcade, 20, |i| (i == 0).then_some(tap)); }
-            5 => run(&mut arcade, 30, |i| (i == 0).then_some(tap)),
+        match arcade.playing().unwrap_or_default() {
+            "Rocks" => {
+                arcade.input(Input::Tap(Finger::Middle));
+                arcade.set_tilt(Some(30.0));
+                run(&mut arcade, 50, |_| None);
+                arcade.input(Input::Pinch(true));
+                run(&mut arcade, 22, |i| (i == 21).then_some(Input::Tap(Finger::Middle)));
+            }
+            "Flap" => run(&mut arcade, 45, |i| (i % 9 == 0).then_some(tap)),
+            "2048" => run(&mut arcade, 40, |i| (i % 4 == 0).then_some(Input::Swipe([Dir::Left, Dir::Down, Dir::Right, Dir::Down][(i / 4 % 4) as usize]))),
+            "Chomp" => run(&mut arcade, 160, |i| match i { 0 => Some(Input::Swipe(Dir::Left)), 30 => Some(Input::Swipe(Dir::Up)), 70 => Some(Input::Swipe(Dir::Left)), _ => None }),
+            "Safe" => run(&mut arcade, 30, |i| match i { 0 => Some(Input::Pinch(true)), 1..=13 => Some(Input::Dial(1)), _ => None }),
+            "Pool" => { run(&mut arcade, 20, |i| (i < 4).then_some(Input::Dial(-1))); run(&mut arcade, 20, |i| (i == 0).then_some(tap)); }
+            "Echo" => run(&mut arcade, 30, |i| (i == 0).then_some(tap)),
             _ => {
                 arcade.input(tap);
                 for i in 0..120 { arcade.set_tilt(Some((i as f32 / 25.0).sin() * 20.0)); arcade.step(33); arcade.pulses(); }

@@ -86,9 +86,9 @@ key never leaves the two boards and the machine they're plugged into:
 4. Unplug the old board and don't power it again as it is: two dongles with one address fight
    over the band. (`IDENTITY clear` and `FORGET` on it first, if you want to reuse it.)
 
-## Games (v0.25)
+## Games (v0.25; Rocks v0.25.1)
 
-Seven games on the Cardputer's screen, played with the band alone: a demo of what it senses. Open
+Eight games on the Cardputer's screen, played with the band alone: a demo of what it senses. Open
 them with the `games` action, the letter menu's `g` (unless the set binds `g` to something else),
 or the Cardputer's `J`. While they're open the dongle sends nothing to any host. Swipe or turn the
 pinch dial to choose, tap index to thumb to play, hold the middle finger to go back (and, from the
@@ -96,6 +96,7 @@ list, to leave).
 
 | Game | The band's sense | How |
 |---|---|---|
+| Rocks | Wrist roll, pinch, tap | The ship turns as the wrist rolls (a quarter turn each way points it anywhere); hold the index pinch to thrust, feeling the engine, tap the middle finger to fire. Swipe down: hyperspace; up: straight up is where the wrist is; sideways: swap the turn |
 | Flap | Tap | Each index tap flies up through the gaps |
 | 2048 | Thumb swipes | Slide the tiles; the band ticks for a merge, harder for bigger ones |
 | Chomp | Thumb swipes | A maze, four ghosts; a swipe waits until the maze lets it turn |

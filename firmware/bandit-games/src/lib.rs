@@ -1,7 +1,8 @@
 //! Games for the Cardputer dongle, played with the band: a demo of what it senses. Each game
 //! shows off one sense: a tap of index to thumb (Flap), thumb swipes (2048, Chomp), the pinch
 //! dial (Safe, Pool), the band's buzzes felt and answered (Echo, Safe) and the wrist's tilt
-//! (Slalom). The Cardputer's keys stand in for the band, but every game plays from the band alone.
+//! (Slalom); Rocks uses them all at once: the wrist turns the ship, the pinch thrusts, the middle
+//! finger fires. The Cardputer's keys stand in for the band, but every game plays from the band alone.
 //!
 //! The crate knows nothing of the chip: games take `Input`s, draw on a `Canvas` (the firmware's
 //! frame, or the preview's image) and ask for buzzes as `Pulse`s. `Arcade` is the picker and the
@@ -11,6 +12,7 @@ mod chomp;
 mod echo;
 mod flap;
 mod pool;
+mod rocks;
 mod safe;
 mod slalom;
 mod tiles;
@@ -214,7 +216,8 @@ pub struct Info {
     new: fn(u32, &mut Rng) -> Box<dyn Game>,
 }
 
-pub const GAMES: [Info; 7] = [
+pub const GAMES: [Info; 8] = [
+    Info { name: "Rocks", how: "Roll to turn, pinch to thrust", sense: "ROLL, PINCH AND TAP", color: ink::ORANGE, new: |best, rng| Box::new(rocks::Rocks::new(best, rng)) },
     Info { name: "Flap", how: "Tap to fly through the gaps", sense: "TAP", color: ink::AMBER, new: |best, rng| Box::new(flap::Flap::new(best, rng)) },
     Info { name: "2048", how: "Slide the tiles, merge to 2048", sense: "THUMB SWIPES", color: ink::VIOLET, new: |best, rng| Box::new(tiles::Tiles::new(best, rng)) },
     Info { name: "Chomp", how: "Eat every dot, dodge the ghosts", sense: "THUMB SWIPES", color: ink::AMBER, new: |best, rng| Box::new(chomp::Chomp::new(best, rng)) },
@@ -362,8 +365,31 @@ fn best_text(game: usize, best: u32) -> String {
 fn icon(c: &mut dyn Canvas, game: usize, cx: i32, cy: i32, clock: u32) {
     use ink::*;
     let bob = ((clock as f32 / 300.0).sin() * 2.0) as i32;
-    match game {
-        0 => {
+    match GAMES[game].name {
+        "Rocks" => {
+            let rock = |c: &mut dyn Canvas, x: i32, y: i32, r: f32, spin: f32| {
+                let shape = [1.0, 0.8, 1.05, 0.75, 1.0, 0.9, 1.1];
+                let point = |i: usize| {
+                    let a = spin + i as f32 * std::f32::consts::TAU / 7.0;
+                    (x + (a.cos() * r * shape[i % 7]) as i32, y + (a.sin() * r * shape[i % 7]) as i32)
+                };
+                for i in 0..7 { let (p, q) = (point(i), point(i + 1)); c.line(p.0, p.1, q.0, q.1, TEXT); }
+            };
+            let spin = clock as f32 / 700.0;
+            rock(c, cx + 16, cy - 8, 10.0, spin);
+            rock(c, cx + 22, cy + 13, 5.0, -spin);
+            // The ship, turning to and fro, firing.
+            let a = (clock as f32 / 600.0).sin() * 0.5 + 0.9;
+            let at = |px: f32, py: f32| (cx - 14 + (px * a.cos() - py * a.sin()) as i32, cy + 4 + (px * a.sin() + py * a.cos()) as i32);
+            let pts = [at(0.0, -7.0), at(-5.0, 5.0), at(0.0, 2.5), at(5.0, 5.0)];
+            for i in 0..4 { let (p, q) = (pts[i], pts[(i + 1) % 4]); c.line(p.0, p.1, q.0, q.1, SKY); }
+            let tail = at(0.0, 9.0 + (clock / 80 % 2) as f32 * 2.0);
+            for side in [at(-2.5, 4.0), at(2.5, 4.0)] { c.line(side.0, side.1, tail.0, tail.1, ORANGE); }
+            let shot = ((clock % 600) as f32 / 600.0) * 18.0 + 8.0;
+            let s = at(0.0, -shot);
+            c.fill(s.0 - 1, s.1 - 1, 2, 2, AMBER);
+        }
+        "Flap" => {
             c.fill(cx + 8, cy - 18, 10, 12, GREEN);
             c.fill(cx + 6, cy - 8, 14, 3, LIME);
             c.fill(cx + 8, cy + 8, 10, 12, GREEN);
@@ -372,20 +398,20 @@ fn icon(c: &mut dyn Canvas, game: usize, cx: i32, cy: i32, clock: u32) {
             c.fill(cx - 5, cy + bob - 1, 4, 3, ORANGE);
             c.fill(cx - 9, cy + bob - 3, 2, 2, BG);
         }
-        1 => {
+        "2048" => {
             for (i, (ink, label)) in [(SKY, "2"), (BLUE, "4"), (VIOLET, "8"), (PINK, "16")].into_iter().enumerate() {
                 let (x, y) = (cx - 21 + (i as i32 % 2) * 22, cy - 19 + (i as i32 / 2) * 20);
                 c.rounded(x, y, 20, 18, 3, ink);
                 c.text(label, x + 10, y + 13, Font::SmallBold, Align::Center, BG);
             }
         }
-        2 => {
+        "Chomp" => {
             let open = (clock / 150) % 2 == 0;
             chomp::draw_pac(c, cx - 12, cy, 8, Dir::Right, if open { 0.7 } else { 0.15 }, AMBER);
             for i in 0..3 { c.fill(cx + 2 + i * 7, cy - 1, 2, 2, TEXT); }
             chomp::draw_ghost(c, cx + 22, cy, RED, Some(Dir::Left));
         }
-        3 => {
+        "Safe" => {
             c.disc(cx, cy, 17, LINE);
             c.disc(cx, cy, 13, BG);
             c.disc(cx, cy, 5, LINE);
@@ -396,7 +422,7 @@ fn icon(c: &mut dyn Canvas, game: usize, cx: i32, cy: i32, clock: u32) {
             }
             c.fill(cx - 1, cy - 21, 3, 4, AMBER);
         }
-        4 => {
+        "Pool" => {
             c.rounded(cx - 26, cy - 16, 52, 32, 5, FELT);
             c.disc(cx - 12, cy + 2, 4, WHITE);
             c.disc(cx + 10, cy - 3, 4, AMBER);
@@ -405,7 +431,7 @@ fn icon(c: &mut dyn Canvas, game: usize, cx: i32, cy: i32, clock: u32) {
             c.disc(cx - 26, cy - 16, 3, BG);
             c.disc(cx + 26, cy + 16, 3, BG);
         }
-        5 => {
+        "Echo" => {
             let lit = (clock / 400) % 3;
             c.disc(cx - 13, cy, 10, if lit == 0 { SKY } else { LINE });
             c.disc(cx + 13, cy, 10, if lit == 1 { PINK } else { LINE });
