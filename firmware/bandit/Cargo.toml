@@ -1,6 +1,6 @@
 [package]
 name = "bandit"
-version = "0.24.8"
+version = "0.25.0"
 edition = "2021"
 description = "Meta Neural Band dongle: connects to the band with its owner key (band-core) and exposes it as system input"
 license = "MIT"
@@ -62,6 +62,8 @@ u8g2-fonts = "0.8"
 bandit-profiles = { path = "../bandit-profiles" }
 # Swipe typing's decoder (experimental): a wrist trace over an imagined keyboard into words.
 swipe = { path = "../swipe" }
+# The Cardputer's games, played with the band (src/games.rs).
+bandit-games = { path = "../bandit-games" }
 
 [build-dependencies]
 embuild = "0.33"

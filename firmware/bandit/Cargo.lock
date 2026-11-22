@@ -89,10 +89,11 @@ dependencies = [
 
 [[package]]
 name = "bandit"
-version = "0.23.1"
+version = "0.25.0"
 dependencies = [
  "anyhow",
  "band-core",
+ "bandit-games",
  "bandit-profiles",
  "base64",
  "embassy-time",
@@ -101,12 +102,17 @@ dependencies = [
  "esp-idf-svc",
  "esp32-nimble",
  "log",
+ "lz4_flex",
  "p256",
  "rand_core",
  "sha2",
  "swipe",
  "u8g2-fonts",
 ]
+
+[[package]]
+name = "bandit-games"
+version = "1.0.0"
 
 [[package]]
 name = "bandit-profiles"
@@ -868,8 +874,6 @@ dependencies = [
 [[package]]
 name = "esp32-nimble"
 version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8fdb77e043b3098659301421acef32c63e84d2d3ea673e4ed0c75eae3394e278"
 dependencies = [
  "anyhow",
  "bitflags 2.13.2",
@@ -1259,6 +1263,10 @@ name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
+name = "lz4_flex"
+version = "0.11.7"
 
 [[package]]
 name = "memchr"

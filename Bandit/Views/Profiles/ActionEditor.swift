@@ -19,7 +19,7 @@ struct ActionContext {
 
 /// The kinds of action the editor offers, read from and written to the action string.
 enum ActionKind: String, CaseIterable, Identifiable {
-    case unset, none, media, phoneMute, call, mouse, profile, host, menu, write, key, hold, latch, type, buzz, apps, custom
+    case unset, none, media, phoneMute, call, mouse, profile, host, menu, write, key, hold, latch, type, buzz, apps, games, custom
 
     var id: String { rawValue }
 
@@ -41,6 +41,7 @@ enum ActionKind: String, CaseIterable, Identifiable {
         case .type: "Type text…"
         case .buzz: "Play buzz"
         case .apps: "Switch app"
+        case .games: "Games"
         case .custom: "Written by hand…"
         }
     }
@@ -63,6 +64,7 @@ enum ActionKind: String, CaseIterable, Identifiable {
         case .type: "text.cursor"
         case .buzz: "waveform"
         case .apps: "rectangle.on.rectangle"
+        case .games: "gamecontroller"
         case .custom: "chevron.left.forwardslash.chevron.right"
         }
     }
@@ -86,6 +88,7 @@ enum ActionKind: String, CaseIterable, Identifiable {
         case "type": self = .type
         case "buzz": self = .buzz
         case "apps": self = .apps
+        case "games" where action == "games": self = .games
         default: self = .custom
         }
     }
@@ -109,6 +112,7 @@ enum ActionKind: String, CaseIterable, Identifiable {
         case .type: "type:Hello"
         case .buzz: "buzz:tick"
         case .apps: "apps:next"
+        case .games: "games"
         case .custom: current ?? "none"
         }
     }
@@ -139,6 +143,7 @@ enum ActionKind: String, CaseIterable, Identifiable {
         case .type: return "Type “\(arg)”"
         case .buzz: return "Buzz: \(arg)"
         case .apps: return arg == "previous" ? "Previous app" : "Next app"
+        case .games: return "Games"
         case .mouse where arg == "point": return ProfileAction.pointTitle
         case .mouse, .custom: return action
         }
@@ -213,6 +218,9 @@ struct ActionEditor: View {
                 Text("Previous app").tag("previous")
             }
             Text("Computers only. Best on flicks: keep pinching to browse apps, then release to choose. Requires firmware 0.15.0.").font(.caption).foregroundStyle(.secondary)
+        case .games:
+            Text("Opens the games on the Cardputer's screen, played with the band. Nothing goes to your devices until you hold the middle finger to leave. Requires firmware 0.25.0.")
+                .font(.caption).foregroundStyle(.secondary)
         case .mouse:
             MouseEditor(argument: argument, allowsPoint: context.allowsPoint)
         case .profile:

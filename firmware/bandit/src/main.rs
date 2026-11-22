@@ -14,6 +14,7 @@ mod cardputer;
 mod coc;
 mod control;
 mod controller;
+mod games;
 mod memory;
 mod ota;
 mod profiles;

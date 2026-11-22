@@ -1,0 +1,13 @@
+[package]
+name = "bandit-games"
+version = "1.0.0"
+edition = "2021"
+license = "MIT"
+description = "Games for the Cardputer dongle, played with the Meta Neural Band: taps, thumb swipes, the pinch dial, the wrist's tilt and the band's buzzes"
+
+[dependencies]
+
+[dev-dependencies]
+# The preview (examples/preview.rs) draws text with the firmware's fonts.
+u8g2-fonts = "0.8"
+embedded-graphics-core = "0.4"

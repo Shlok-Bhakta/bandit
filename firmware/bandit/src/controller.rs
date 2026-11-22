@@ -412,7 +412,9 @@ impl<'a> Controller<'a> {
         }
     }
 
+    /// The active host's profile; none while the games are open (nothing goes to any host then).
     fn active(&self) -> Option<Active> {
+        if crate::games::playing() { return None; }
         self.remote.active_profile().map(|(set, index, kind)| Active { set, index, kind })
     }
 
@@ -427,6 +429,8 @@ impl<'a> Controller<'a> {
                 let switches = matches!(action, Do::Profile(_) | Do::Host(_));
                 if self.perform(&action, Gesture::IndexHold, &set, now) && !switches && !matches!(action, Do::Buzz(_)) { self.named(now, "tap"); }
             }
+            // An unbound G opens the games, so a set made before them still reaches them.
+            None if letter == Some('g') && crate::games::open() => self.named(now, "tap"),
             None => {
                 info!("MENU: {letter:?} isn't a menu letter");
                 self.buzz_long(now);
@@ -524,6 +528,19 @@ impl<'a> Controller<'a> {
                     self.remote.send(Action::Key { modifiers: modifier | shift, usage: keys::TAB });
                 }
             }
+            Do::Games => {
+                if !crate::games::open() {
+                    info!("{}: no screen for the games", gesture.name());
+                    self.buzz_long(now);
+                    return false;
+                }
+                // Let go of whatever was held for a host.
+                if let Some((handle, _)) = self.talking.take() { self.remote.release(handle); }
+                if let Some((handle, _)) = self.latched.take() { self.remote.release(handle); }
+                self.end_switcher();
+                self.pointing = None;
+                self.scroller.stop();
+            }
             Do::Write(seconds) => {
                 if self.burst.take().is_some() {
                     info!("WRITE: off ({})", gesture.name());
@@ -551,6 +568,15 @@ impl<'a> Controller<'a> {
 
     /// A gesture of the active profile, if it binds one.
     fn gesture(&mut self, gesture: Gesture, now: f64) {
+        // The games: the dial's steps are theirs; the rest came to them already (`event`).
+        if crate::games::playing() {
+            match gesture {
+                Gesture::DialCw => crate::games::input(crate::games::Input::Dial(1)),
+                Gesture::DialCcw => crate::games::input(crate::games::Input::Dial(-1)),
+                _ => {}
+            }
+            return;
+        }
         // After a swiped word: it may be this backing it out (Lab's middle.doubleTap erases a
         // word), so it's not learnt from, and an index tap no longer swaps it (that would erase
         // text that isn't it).
@@ -586,6 +612,26 @@ impl<'a> Controller<'a> {
             self.band_fired.push((event, now));
             self.gesture(Gesture::Band(event), now);
         }
+    }
+
+    /// A gesture for the games: single taps at once (the band's double tap comes with its second
+    /// single, already sent), swipes, and the middle finger's hold for back.
+    fn game_gesture(&mut self, recognized: Recognized, now: f64) {
+        use crate::games::{Dir, Finger as GameFinger, Input};
+        let input = match recognized {
+            Recognized::Tap(tap @ (Tap::IndexTap | Tap::MiddleTap)) => {
+                let finger = if tap == Tap::IndexTap { Finger::Index } else { Finger::Middle };
+                // Not what the band reports as a hold lets go.
+                self.check_taps();
+                if self.taps.tap(finger, false, now, 1).is_none() { return; }
+                Input::Tap(if finger == Finger::Index { GameFinger::Index } else { GameFinger::Middle })
+            }
+            Recognized::Tap(Tap::MiddleHold) => Input::Back,
+            Recognized::Swipe(swipe) => Input::Swipe(match swipe { Swipe::Up => Dir::Up, Swipe::Down => Dir::Down, Swipe::Left => Dir::Left, Swipe::Right => Dir::Right }),
+            _ => return,
+        };
+        info!("GAMES: {input:?}");
+        crate::games::input(input);
     }
 
     /// Lets go of the app switcher's ⌘: the app it reached comes to the front.
@@ -645,6 +691,10 @@ impl<'a> Controller<'a> {
                     return;
                 }
                 if let Some(active) = &active { self.band_events(&message, active, now); }
+                if message.finger == "index" && !message.synthetic && crate::games::playing() {
+                    if message.action == "press" || message.derived_action == "buttonPress" { crate::games::input(crate::games::Input::Pinch(true)); }
+                    else if released { crate::games::input(crate::games::Input::Pinch(false)); }
+                }
                 if message.finger == "index" && !message.synthetic {
                     if message.action == "press" || message.derived_action == "buttonPress" {
                         // A press after the last one's lost release starts afresh too.
@@ -691,6 +741,7 @@ impl<'a> Controller<'a> {
                 info!("RECOGNIZED: {recognized:?}");
                 // Another gesture ends a chain waiting: it runs first, as swiped so far.
                 if !matches!(recognized, Recognized::Swipe(_)) { self.end_chain(now, "another gesture came"); }
+                if crate::games::playing() { return self.game_gesture(recognized, now); }
                 let Some(active) = active else { return };
                 let taps = |finger| active.profile().max_taps(finger, active.kind.host_kind());
                 match recognized {
@@ -850,7 +901,8 @@ impl<'a> Controller<'a> {
     fn nap(&mut self, session: &mut BandSession, now: f64) -> Option<Vec<u8>> {
         if !session.streams_enabled() { return None; }
         let busy = self.hold.is_some() || self.pointing.is_some() || self.menu.is_some() || self.latched.is_some() || self.talking.is_some()
-            || self.voice.is_some() || self.burst.is_some() || session.motion_on() || session.band_writing() || crate::ancs::ringing();
+            || self.voice.is_some() || self.burst.is_some() || session.motion_on() || session.band_writing() || crate::ancs::ringing()
+            || crate::games::playing();
         if busy || self.last_use == 0.0 { self.last_use = now; }
         let minutes = control::nap_minutes();
         let (nap, why) = match control::take_nap_request() {
@@ -950,6 +1002,8 @@ impl<'a> Controller<'a> {
         }
         if let Some(alert) = self.remote.take_alert() { self.buzz_alert(now, alert); }
         if let Some(pattern) = self.remote.take_play() { self.play(now, &pattern); }
+        let pulses = crate::games::pulses();
+        if !pulses.is_empty() { self.play(now, &pulses); }
         if self.switcher.is_some_and(|(_, since)| now - since > SWITCHER_MAX) {
             warn!("app switcher held {SWITCHER_MAX} s without the pinch letting go: letting go");
             self.end_switcher();
@@ -978,7 +1032,7 @@ impl<'a> Controller<'a> {
         let palms = active.as_ref().is_some_and(|a| a.profile().palms(a.kind.host_kind()))
             || control::PALM_CALIBRATING.load(std::sync::atomic::Ordering::Relaxed);
         let want_motion = ((uses_motion || control::lab_on() || self.pointing.is_some()) && (warm || pinching) && self.menu.is_none()) || palms
-            || control::FORCE_MOTION.load(std::sync::atomic::Ordering::Relaxed);
+            || control::FORCE_MOTION.load(std::sync::atomic::Ordering::Relaxed) || crate::games::wants_motion();
         // Motion was off when the pinch began, so band-core's dial wouldn't arm by itself.
         if std::mem::take(&mut self.arm_dial) && want_motion { session.arm_dial(now); }
         if want_motion != session.motion_on() && session.streams_enabled() {

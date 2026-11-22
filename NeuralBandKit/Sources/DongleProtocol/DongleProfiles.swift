@@ -269,6 +269,8 @@ public enum ProfileAction: Equatable, Sendable {
     /// Swipe typing while `middle.hold` lasts (only there; experimental firmware): the wrist traces
     /// a word over an imagined phone keyboard, typed when the finger lets go.
     case swipe
+    /// The Cardputer's games, played with the band; nothing reaches a host until they close.
+    case games
 }
 
 // MARK: the checked set
@@ -646,6 +648,7 @@ extension ProfileFormat {
         case "none" where arg.isEmpty: return .none
         case "menu" where arg.isEmpty: return .menu
         case "swipe" where arg.isEmpty: return .swipe
+        case "games" where arg.isEmpty: return .games
         case "write":
             if arg.isEmpty { return .write(ProfileFormat.writeSeconds) }
             guard let seconds = UInt8(arg), (3...60).contains(seconds) else { throw fail("write: stops after 3–60 s with nothing written") }

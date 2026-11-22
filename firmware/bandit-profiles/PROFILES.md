@@ -190,6 +190,7 @@ when there's a default. Keys are `phone`, `computer`, `mac`, `windows`, `linux`,
 | `host:<kind>` | To the first connected host of a kind: `host:phone`, `host:computer`, `host:mac`, `host:tv`, … | |
 | `menu` | Opens the letter menu | |
 | `write` · `write:<3–60>` | Handwriting on (two buzzes): what you write is typed. Each letter restarts the timer; one buzz when it turns off, 10 s (or the given seconds) after the last. Again while it's on: off now | Computer, TV |
+| `games` | The Cardputer's games, played with the band (firmware 0.25). Hosts get nothing until the middle finger's hold leaves them. An unbound menu letter `g` opens them too | Any (a Cardputer) |
 | `buzz:<pattern>` | Plays a buzz pattern (a built-in one or one of the file's `buzzes`) | All |
 | `apps:next` · `apps:previous` | The app switcher: ⌘Tab (Alt+Tab on Windows and Linux), or with Shift. On a flick, ⌘ stays down until the pinch lets go, so each flick moves one app and letting go picks it. Elsewhere it's one ⌘Tab: back to the last app | Computer |
 

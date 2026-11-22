@@ -125,6 +125,7 @@ fn action_name(action: &bandit_profiles::Action) -> String {
         Do::Apps(forward) => if *forward { "App switcher" } else { "App switcher back" }.into(),
         Do::Point => "Air mouse".into(),
         Do::Swipe => "Swipe typing".into(),
+        Do::Games => "Games".into(),
     }
 }
 
@@ -176,8 +177,8 @@ fn gesture_rows(profile: &bandit_profiles::Profile, kind: bandit_profiles::HostK
 /// Looks for the Cardputer's keyboard and, when it's there, runs the screen, keyboard, battery
 /// and LED on a thread of their own. Call once, after the HID service is up.
 pub fn start(remote: Remote) {
-    // It used 3.4 KB of 8 (0.18.0).
-    let started = crate::memory::spawn_with(c"cardputer", 6 * 1024, Some(1), move || {
+    // It used 3.4 KB of 8 (0.18.0); the games draw deeper (Box<dyn Game> calls into the fonts).
+    let started = crate::memory::spawn_with(c"cardputer", 8 * 1024, Some(1), move || {
         let Some(peripherals) = Peripherals::take().ok() else { return warn!("CARDPUTER: peripherals already taken") };
         let pins = peripherals.pins;
         let i2c = I2cDriver::new(peripherals.i2c0, pins.gpio8, pins.gpio9, &I2cConfig::new().baudrate(400.kHz().into()));
@@ -200,6 +201,7 @@ pub fn start(remote: Remote) {
         let led = Led::new(pins.gpio21).map_err(|error| warn!("CARDPUTER: no LED ({error})")).ok();
         info!("CARDPUTER: screen, keyboard{}{} ready", if battery.is_some() { ", battery" } else { "" }, if led.is_some() { ", LED" } else { "" });
         pad::has_screen();
+        crate::games::set_available();
         let mut ui = Ui::new(remote, display, keyboard, int, battery, led);
         ui.run();
     });
@@ -311,6 +313,11 @@ impl Frame {
         for (slot, color) in self.palette.iter_mut().zip(colors) { *slot = rgb565(color); }
     }
 
+    /// A whole palette of 16 (the games'), in place of the profile's.
+    fn set_colors(&mut self, colors: &[u32; 16]) {
+        for (slot, color) in self.palette.iter_mut().zip(colors) { *slot = rgb565(*color); }
+    }
+
     fn clear(&mut self, ink: Ink) {
         let used = (self.width * self.rows / 2) as usize;
         self.pixels[..used].fill(ink.0 << 4 | ink.0);
@@ -392,6 +399,45 @@ fn fit<F: u8g2_fonts::Font>(text: &str, width: i32) -> String {
     let mut cut: String = text.to_string();
     while !cut.is_empty() && text_width::<F>(&format!("{cut}...")) > width { cut.pop(); }
     format!("{}...", cut.trim_end())
+}
+
+/// The games draw on the frame a band at a time, as the screens do.
+impl bandit_games::Canvas for Frame {
+    fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, ink: bandit_games::Ink) { Frame::fill(self, x, y, w, h, Ink(ink)); }
+
+    fn text(&mut self, text: &str, x: i32, y: i32, font: bandit_games::Font, align: bandit_games::Align, ink: bandit_games::Ink) -> i32 {
+        use bandit_games::Font as F;
+        let align = match align {
+            bandit_games::Align::Left => HorizontalAlignment::Left,
+            bandit_games::Align::Center => HorizontalAlignment::Center,
+            bandit_games::Align::Right => HorizontalAlignment::Right,
+        };
+        // Text wholly outside the band isn't rendered at all.
+        if !self.visible(x - 240, y - 24, 480, 30) { return 0; }
+        let ink = Ink(ink);
+        match font {
+            F::Small => Frame::text::<fonts::u8g2_font_helvR08_tr>(self, text, x, y, align, ink),
+            F::SmallBold => Frame::text::<fonts::u8g2_font_helvB08_tr>(self, text, x, y, align, ink),
+            F::Body => Frame::text::<fonts::u8g2_font_helvR10_tr>(self, text, x, y, align, ink),
+            F::BodyBold => Frame::text::<fonts::u8g2_font_helvB10_tr>(self, text, x, y, align, ink),
+            F::Title => Frame::text::<fonts::u8g2_font_fub14_tr>(self, text, x, y, align, ink),
+            F::Huge => Frame::text::<fonts::u8g2_font_fub20_tr>(self, text, x, y, align, ink),
+        }
+    }
+
+    fn text_width(&self, text: &str, font: bandit_games::Font) -> i32 {
+        use bandit_games::Font as F;
+        match font {
+            F::Small => text_width::<fonts::u8g2_font_helvR08_tr>(text),
+            F::SmallBold => text_width::<fonts::u8g2_font_helvB08_tr>(text),
+            F::Body => text_width::<fonts::u8g2_font_helvR10_tr>(text),
+            F::BodyBold => text_width::<fonts::u8g2_font_helvB10_tr>(text),
+            F::Title => text_width::<fonts::u8g2_font_fub14_tr>(text),
+            F::Huge => text_width::<fonts::u8g2_font_fub20_tr>(text),
+        }
+    }
+
+    fn visible(&self, x: i32, y: i32, w: i32, h: i32) -> bool { Frame::visible(self, x, y, w, h) }
 }
 
 impl OriginDimensions for Frame {
@@ -631,6 +677,35 @@ impl<'d> Led<'d> {
 // ---- what's shown, and the keys ----
 
 /// The profile's colour: the app's, else the built-in profiles' (the app's own `builtinColors`).
+/// A key in the games: the arrows (; , . /) swipe, space and enter tap the index finger, M the
+/// middle, [ and ] turn the dial, esc and backspace are the middle finger's hold (back).
+fn game_key(press: &Press) -> Option<bandit_games::Input> {
+    use bandit_games::{Dir, Finger, Input};
+    Some(match press.key.to_ascii_lowercase() {
+        ';' | ':' => Input::Swipe(Dir::Up),
+        '.' | '>' => Input::Swipe(Dir::Down),
+        ',' | '<' => Input::Swipe(Dir::Left),
+        '/' | '?' => Input::Swipe(Dir::Right),
+        ' ' | '\n' => Input::Tap(Finger::Index),
+        'm' => Input::Tap(Finger::Middle),
+        '[' | '{' => Input::Dial(-1),
+        ']' | '}' => Input::Dial(1),
+        '`' | '~' | '\x08' => Input::Back,
+        _ => return None,
+    })
+}
+
+/// The wrist's roll for the games, while the band reports it: rolling right positive (toward the
+/// palm up on a right wrist, by the palm calibration; the other way on a left one).
+fn tilt() -> Option<f32> {
+    let left = control::band().hand == Some("left");
+    let palm = control::palm();
+    let (roll, at) = palm.roll?;
+    if control::uptime() - at > 0.5 { return None; }
+    let toward_up = ((palm.up - palm.down + 540.0).rem_euclid(360.0) - 180.0).signum();
+    Some((roll * toward_up * if left { -1.0 } else { 1.0 }) as f32)
+}
+
 fn profile_color(profile: &bandit_profiles::Profile) -> u32 {
     profile.color.unwrap_or(match profile.id.as_str() {
         "media" => 0xff616b, "slides" => 0xffb840, "write" => 0xbf80ff, "copilot" => 0x4cc9f0, "tv" => 0xa6e05a,
@@ -738,6 +813,9 @@ struct Ui<'d> {
     trend: std::collections::VecDeque<f32>,
     rising: bool,
     pad: pad::Pad,
+    /// The games, while they're open (`games_round`), and when they last moved on.
+    arcade: Option<Box<bandit_games::Arcade>>,
+    game_tick: Instant,
 }
 
 /// Battery readings in the charging trend (every 10 s: five minutes).
@@ -755,7 +833,8 @@ impl<'d> Ui<'d> {
            battery: Option<Battery<'d>>, led: Option<Led<'d>>) -> Self {
         Ui { remote, display, frame: Frame::new(), keyboard, int, battery, led, screen: Screen::Home, toast: None, millivolts: None, last: None,
              touched: Instant::now(), dark: false, signal: Signal::default(), logged: Instant::now(),
-             battery_logged: Instant::now(), trend: Default::default(), rising: false, pad: Default::default() }
+             battery_logged: Instant::now(), trend: Default::default(), rising: false, pad: Default::default(),
+             arcade: None, game_tick: Instant::now() }
     }
 
     fn run(&mut self) {
@@ -763,6 +842,11 @@ impl<'d> Ui<'d> {
         let mut next_battery = Instant::now();
         let mut next_signal = Instant::now();
         loop {
+            // The games have the screen and the keys while they're open.
+            if crate::games::playing() || self.arcade.is_some() {
+                self.games_round();
+                continue;
+            }
             // INT is low while key events wait; without it, ask every round.
             if self.int.as_ref().is_none_or(|int| int.is_low()) {
                 for press in self.keyboard.presses() {
@@ -819,6 +903,64 @@ impl<'d> Ui<'d> {
             self.light();
             FreeRtos::delay_ms(20);
         }
+    }
+
+    /// One round of the games: the band's input and the keys, time, the band's tilt, buzzes, and
+    /// the screen when it changed. Closing them (the picker's back) gives the screen back.
+    fn games_round(&mut self) {
+        let now = Instant::now();
+        let mut fresh = false;
+        if self.arcade.is_none() {
+            self.arcade = Some(Box::new(bandit_games::Arcade::new(unsafe { esp_idf_svc::sys::esp_random() })));
+            self.game_tick = now;
+            fresh = true;
+        }
+        let ms = now.duration_since(self.game_tick).as_millis().min(100) as u32;
+        self.game_tick = now;
+        let mut inputs = crate::games::take_input();
+        if self.int.as_ref().is_none_or(|int| int.is_low()) {
+            inputs.extend(self.keyboard.presses().into_iter().filter_map(|press| game_key(&press)));
+        }
+        let closed = !crate::games::playing();
+        let Some(arcade) = self.arcade.as_mut() else { return };
+        let mut stay = !closed;
+        for input in inputs {
+            if stay && !arcade.input(input) { stay = false; }
+        }
+        if !stay {
+            crate::games::close();
+            self.arcade = None;
+            self.last = None;
+            self.touched = now;
+            return;
+        }
+        arcade.set_tilt(tilt());
+        let changed = arcade.step(ms);
+        crate::games::set_motion(arcade.motion());
+        crate::games::buzz(arcade.pulses());
+        // The screen stays lit while the games are open.
+        self.touched = now;
+        if self.dark {
+            self.dark = false;
+            self.display.light(true);
+            fresh = true;
+        }
+        if changed || fresh {
+            if let Err(error) = self.draw_games() { warn!("CARDPUTER: games: {error}"); }
+        }
+        FreeRtos::delay_ms(if changed { 2 } else { 12 });
+    }
+
+    fn draw_games(&mut self) -> anyhow::Result<()> {
+        let Some(arcade) = self.arcade.as_ref() else { return Ok(()) };
+        self.frame.set_colors(&bandit_games::PALETTE);
+        self.display.begin(0, HEIGHT as u16)?;
+        for band in 0..HEIGHT / BAND {
+            self.frame.band((band * BAND) as i32);
+            arcade.draw(&mut self.frame);
+            self.display.send(&self.frame)?;
+        }
+        Ok(())
     }
 
     /// Counts as a touch; true when the screen was dark (it's lit again, redrawn first).
@@ -987,6 +1129,7 @@ impl<'d> Ui<'d> {
                 self.toast("Keyboard on");
             }
             'h' | '?' => self.screen = Screen::Help,
+            'j' => if !crate::games::open() { self.toast("No games here") },
             'g' => self.screen = Screen::Gestures(0),
             'o' => {
                 control::PALM_CALIBRATING.store(true, Ordering::Relaxed);
@@ -1212,7 +1355,7 @@ impl<'d> Ui<'d> {
             ("P", "release band", "B", "buzz band"),
             ("A", "pair computer", "I", "pair phone"),
             ("G", "gestures", "S", "signal"),
-            ("O", "palm up/down", "esc", "end pairing"),
+            ("O", "palm up/down", "J", "games"),
             ("fn K", "keyboard mode", "W", "swipe lab"),
         ];
         for (i, (k1, a1, k2, a2)) in rows.iter().enumerate() {

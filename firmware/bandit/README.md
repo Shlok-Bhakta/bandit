@@ -86,6 +86,29 @@ key never leaves the two boards and the machine they're plugged into:
 4. Unplug the old board and don't power it again as it is: two dongles with one address fight
    over the band. (`IDENTITY clear` and `FORGET` on it first, if you want to reuse it.)
 
+## Games (v0.25)
+
+Seven games on the Cardputer's screen, played with the band alone: a demo of what it senses. Open
+them with the `games` action, the letter menu's `g` (unless the set binds `g` to something else),
+or the Cardputer's `J`. While they're open the dongle sends nothing to any host. Swipe or turn the
+pinch dial to choose, tap index to thumb to play, hold the middle finger to go back (and, from the
+list, to leave).
+
+| Game | The band's sense | How |
+|---|---|---|
+| Flap | Tap | Each index tap flies up through the gaps |
+| 2048 | Thumb swipes | Slide the tiles; the band ticks for a merge, harder for bigger ones |
+| Chomp | Thumb swipes | A maze, four ghosts; a swipe waits until the maze lets it turn |
+| Safe | Pinch dial, haptics | Every number ticks on the wrist and the combination's clunks; let go of the pinch on it |
+| Pool | Pinch dial, tap | Turn to aim (swipes nudge a degree), tap to swing the power, tap to strike; knocks buzz |
+| Echo | Haptics | One buzz is the index finger, two the middle: tap the sequence back. Swipe up: eyes shut |
+| Slalom | Wrist tilt | Roll the wrist to steer through gates; a middle tap re-centres, a swipe swaps the way |
+
+The Cardputer's keys stand in for the band: `;` `,` `.` `/` swipe, space taps the index finger, `m`
+the middle, `[` `]` turn the dial, esc goes back. The games are their own crate
+(`../bandit-games`), tested and drawn on a computer (`cargo run --example preview -- DIR`). Best
+scores last until the dongle restarts.
+
 ## Hosts: up to five at once
 
 | Type | Gets | Notes |

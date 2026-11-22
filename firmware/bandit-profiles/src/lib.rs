@@ -507,6 +507,8 @@ pub enum Action {
     /// `middle.hold` only: swipe typing (experimental). The wrist traces a word over an imagined
     /// phone keyboard while the finger is held, and the word is typed when it lets go.
     Swipe,
+    /// The Cardputer's games, played with the band; nothing reaches a host until they close.
+    Games,
 }
 
 /// What one gesture does: a default, and variants for kinds of host.
@@ -971,6 +973,7 @@ pub fn parse_action_in(text: &str, names: &Names, path: &str) -> Result<Action, 
         "none" if arg.is_empty() => Action::None,
         "menu" if arg.is_empty() => Action::Menu,
         "swipe" if arg.is_empty() => Action::Swipe,
+        "games" if arg.is_empty() => Action::Games,
         "write" => Action::Write(if arg.is_empty() { WRITE_SECONDS } else {
             arg.parse::<u8>().ok().filter(|n| (3..=60).contains(n)).ok_or_else(|| fail("write: stops after 3–60 s with nothing written".into()))?
         }),

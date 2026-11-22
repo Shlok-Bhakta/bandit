@@ -167,6 +167,7 @@ extension ProfileFormat {
         ("host:next · host:previous · host:<kind>", "Send gestures to another connected host"),
         ("menu", "The letter menu: write one letter next"),
         ("swipe", "middle.hold only, experimental: swipe typing. Hold the middle finger and trace a word with the wrist over an imagined phone keyboard; it's typed (and a space) when you let go. An index tap in the next 3 s swaps in the next guess. Computers"),
+        ("games", "The Cardputer's games, played with the band: Flap, 2048, Chomp, Safe, Pool, Echo and Slalom. Hosts get nothing until the middle finger's hold leaves them. An unbound menu letter G opens them too. Firmware 0.25"),
         ("write · write:<3–60>", "Handwriting on (two buzzes), typed on the computer; off (one buzz) after 10 s, or the given seconds, with nothing written. Again while on: off now"),
     ]
 
