@@ -380,3 +380,20 @@ fn a_latch_is_a_chord_on_any_gesture() {
     assert_eq!(set.profiles[0].action(Gesture::MiddleDoubleTap, HostKind::Mac), Some(&Action::Latch(Chord { modifiers: modifiers::ALT, usage: 0x2C })));
     assert!(parse_action("latch:", &[], "x").is_err());
 }
+
+#[test]
+fn the_samsung_tv_profile_sends_its_remote_keys_at_once() {
+    let (_, text) = vectors("valid").into_iter().find(|(name, _)| name == "samsung-tv.json").unwrap();
+    let set = ProfileSet::parse(&text).unwrap();
+    let tv = &set.profiles[set.start_for(HostKind::Tv)];
+    let key = |usage| Some(Action::Key(Chord { modifiers: 0, usage }));
+    // Samsung reads Esc as Back, F5 as Home, F10 and F9 as the volume.
+    assert_eq!(tv.action(Gesture::MiddleTap, HostKind::Tv).cloned(), key(0x29));
+    assert_eq!(tv.action(Gesture::MiddleHold, HostKind::Tv).cloned(), key(0x3E));
+    assert_eq!(tv.action(Gesture::DialCw, HostKind::Tv).cloned(), key(0x43));
+    assert_eq!(tv.action(Gesture::DialCcw, HostKind::Tv).cloned(), key(0x42));
+    // No double taps bound: OK and Back go at the first tap.
+    assert_eq!(tv.max_taps(Finger::Index, HostKind::Tv), 1);
+    assert_eq!(tv.max_taps(Finger::Middle, HostKind::Tv), 1);
+    assert!(tv.uses_motion(HostKind::Tv), "the dial");
+}

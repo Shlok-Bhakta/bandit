@@ -206,6 +206,31 @@ final class ProfileStore {
         set.profiles.insert(original.copy(id: set.unusedID(original.id), name: name), at: index + 1)
     }
 
+    /// A TV profile for Samsung's TVs (Tizen), which read a Bluetooth keyboard's keys as their
+    /// remote's: Esc is Back, F5 Home (Smart Hub), F9 and F10 the volume (they ignore the media
+    /// volume keys). Single taps act at once, as no double taps are bound. It becomes the TV's start
+    /// profile and gets the first free menu letter of s, v and y.
+    func addSamsungTVProfile() -> Int {
+        let id = set.unusedID("samsung")
+        set.profiles.append(GestureProfile(
+            id: id, name: "Samsung TV", buzz: 1, hosts: ["tv"],
+            gestures: [ProfileGesture.swipeUp.rawValue: .action("key:up"),
+                       ProfileGesture.swipeDown.rawValue: .action("key:down"),
+                       ProfileGesture.swipeLeft.rawValue: .action("key:left"),
+                       ProfileGesture.swipeRight.rawValue: .action("key:right"),
+                       ProfileGesture.indexTap.rawValue: .action("key:enter"),
+                       ProfileGesture.middleTap.rawValue: .action("key:escape"),
+                       ProfileGesture.middleHold.rawValue: .action("key:f5"),
+                       ProfileGesture.indexHold.rawValue: .action("menu"),
+                       ProfileGesture.dialCW.rawValue: .action("key:f10"),
+                       ProfileGesture.dialCCW.rawValue: .action("key:f9")],
+            description: "Pair the dongle as a TV, then on the TV: Settings, General, External Device Manager, Input Device Manager, Bluetooth Device List. Swipe to move, tap index and thumb for OK, tap the middle finger for Back, hold it for Home; pinch and turn for the volume.",
+            symbol: "tv", color: "#a6e05a"))
+        set.start["tv"] = id
+        if let letter = ["s", "v", "y"].first(where: { set.menu[$0] == nil }) { set.menu[letter] = "profile:\(id)" }
+        return set.profiles.count - 1
+    }
+
     /// Removes a profile and whatever pointed at it (menu letters, start entries, `profile:<id>`,
     /// in profiles and everywhere).
     func delete(at offsets: IndexSet) {
