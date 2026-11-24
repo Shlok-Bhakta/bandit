@@ -1513,10 +1513,13 @@ impl Controller<'_> {
 }
 
 /// The menu letter the band wrote: what it wrote if that's a menu letter ("1", "i" and "|" are
-/// "l"), otherwise the menu letter it thought likeliest, if it thought it fairly likely.
+/// "l"), otherwise the menu letter it thought likeliest, if it thought it fairly likely. With a
+/// screen, G counts as a menu letter even when the set doesn't bind it (it opens the games).
 fn menu_letter(written: &band_core::handwriting::Written) -> Option<char> {
     use band_core::handwriting::{group, symbol};
-    let menu = crate::profiles::current().menu.keys().copied().collect::<Vec<char>>();
+    let mut menu = crate::profiles::current().menu.keys().copied().collect::<Vec<char>>();
+    // An unbound G is the games' (`Controller::menu_letter`).
+    if crate::games::available() && !menu.contains(&'g') { menu.push('g'); }
     let written_char = symbol(group(written.index)).chars().next()?.to_ascii_lowercase();
     let letter = match written_char { c if menu.contains(&c) => c, '1' | 'i' | '|' if menu.contains(&'l') => 'l', c => c };
     if menu.contains(&letter) {
