@@ -31,8 +31,13 @@ fn the_built_in_profiles_are_valid_and_do_what_the_dongle_did() {
     assert_eq!(set.menu.get(&'w'), Some(&Action::Profile(ProfileTarget::Index(2))));
     assert_eq!(set.menu.get(&'l'), Some(&Action::Host(HostTarget::Next)));
     assert!(!set.profiles[1].allows(HostKind::Phone));
-    // Only the dial or the pointer need wrist motion: a profile with neither never turns it on.
-    assert!(media.uses_motion(HostKind::Phone) && write.uses_motion(HostKind::Mac) && !write.uses_motion(HostKind::Tv));
+    assert!(media.uses_motion(HostKind::Phone) && write.uses_motion(HostKind::Mac));
+    // A flick sideways goes to the next or previous host from any profile (0.26): one pinch, not
+    // home first. Where the pinch is the pointer, it points instead.
+    let tv = &set.profiles[4];
+    assert_eq!(tv.action(Gesture::FlickRight, HostKind::Tv), Some(&Action::Host(HostTarget::Next)));
+    assert_eq!(copilot.action(Gesture::FlickLeft, HostKind::Mac), Some(&Action::Host(HostTarget::Previous)));
+    assert!(tv.flicks(HostKind::Tv) && !write.flicks(HostKind::Mac));
 }
 
 #[test]
@@ -396,4 +401,17 @@ fn the_samsung_tv_profile_sends_its_remote_keys_at_once() {
     assert_eq!(tv.max_taps(Finger::Index, HostKind::Tv), 1);
     assert_eq!(tv.max_taps(Finger::Middle, HostKind::Tv), 1);
     assert!(tv.uses_motion(HostKind::Tv), "the dial");
+}
+
+#[test]
+fn the_tcl_google_tv_profile_uses_android_keys() {
+    let (_, text) = vectors("valid").into_iter().find(|(name, _)| name == "tcl-google-tv.json").unwrap();
+    let set = ProfileSet::parse(&text).unwrap();
+    let tv = &set.profiles[set.start_for(HostKind::Tv)];
+    // Android reads Esc as Back and Alt+Esc as Home (its keyboards' fallback keys), and the media
+    // volume keys as the volume (Samsung's Tizen wants F9 and F10 instead).
+    assert_eq!(tv.action(Gesture::MiddleTap, HostKind::Tv).cloned(), Some(Action::Key(Chord { modifiers: 0, usage: 0x29 })));
+    assert_eq!(tv.action(Gesture::MiddleHold, HostKind::Tv).cloned(), Some(Action::Key(Chord { modifiers: modifiers::ALT, usage: 0x29 })));
+    assert_eq!(tv.action(Gesture::DialCw, HostKind::Tv).cloned(), Some(Action::Media(Media::VolumeUp)));
+    assert_eq!(tv.max_taps(Finger::Index, HostKind::Tv), 1);
 }

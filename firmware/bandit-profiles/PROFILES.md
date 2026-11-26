@@ -186,7 +186,7 @@ when there's a default. Keys are `phone`, `computer`, `mac`, `windows`, `linux`,
 | `mouse:scrollUp` · `mouse:scrollDown`, optionally `:<1–100>` | Wheel steps (default 4). Since bandit 0.24.6 they glide like a flicked trackpad: another swipe the same way while it glides adds on (faster and further), one the other way turns it round, a pinch stops it. On `dial.cw`/`dial.ccw`: steps per 6° turned slowly, more per degree the faster the wrist turns, and a fast turn let go glides on | Computer, iPhone (AssistiveTouch on) |
 | `profile:<id>` · `profile:next` · `profile:previous` | Switch this host's profile (`next`/`previous` skip profiles it can't use, and stay on the same level: see Modes) | |
 | `profile:back` · `profile:home` · `profile:app` | Modes (firmware 0.17): back down to the profile this one was entered from (home if none; at home, home's buzz again); straight home; up into the profile listing the computer's app in front | |
-| `host:next` · `host:previous` | Send gestures to the next or previous connected host | |
+| `host:next` · `host:previous` | Send gestures to the next or previous connected host, in the order they were first paired (0.26: the same flicks reach the same host every day). The band buzzes the host's number: 1, 2, 3... short buzzes. The built-in set has them on `flick.right` and `flick.left` in `everywhere`: one pinch and a flick from any profile | |
 | `host:<kind>` | To the first connected host of a kind: `host:phone`, `host:computer`, `host:mac`, `host:tv`, … | |
 | `menu` | Opens the letter menu | |
 | `write` · `write:<3–60>` | Handwriting on (two buzzes): what you write is typed. Each letter restarts the timer; one buzz when it turns off, 10 s (or the given seconds) after the last. Again while it's on: off now | Computer, TV |
@@ -266,7 +266,7 @@ Names are 1–16 of `a`–`z`, `0`–`9` and `-` (not `none`).
 | --- | --- | --- |
 | `connected` | The band connected to the dongle | `tap` |
 | `refused` | Something didn't work: a profile this host can't use, no host to switch to, a letter the menu doesn't know, no call to answer | `long` |
-| `host.phone` · `host.computer` | Gestures now go to a phone · a computer or TV | `tap` · `double` |
+| `host.phone` · `host.computer` | Gestures now go to a phone · a computer or TV | Its number in the ring (0.26: 1, 2, 3... short buzzes, `host:next`); a pattern given here wins |
 | `alert.done` · `alert.question` · `alert.error` | A computer's helper (bandit-mac): an agent finished, asks something, failed | `done` · `question` · `error` |
 | `call.ringing` | An iPhone call rings (again every 3 s, or after the pattern if it's longer) | `ring` |
 | `write.on` · `write.off` | Handwriting on: write now · off | `double` · `tap` |

@@ -89,7 +89,9 @@ ifdef BUILD_HOST
 	@cd ../.. && git ls-files --cached --others --exclude-standard firmware/bandit firmware/band-core firmware/bandit-profiles firmware/swipe firmware/bandit-games \
 	  | while read -r file; do [ -e "$$file" ] && echo "$$file"; done | rsync -a --files-from=- . $(BUILD_HOST):$(BUILD_DIR)/repo/
 	ssh $(BUILD_HOST) 'export PATH=$$HOME/$(BUILD_DIR)/bin:$$HOME/.cargo/bin:$$PATH && . $$HOME/$(BUILD_DIR)/export-esp.sh && \
-	  cd $(BUILD_DIR)/repo/firmware/bandit && cargo build --release && \
+	  cd $(BUILD_DIR)/repo/firmware/bandit && \
+	  { [ -z "$$(find components -newer target/components.stamp 2>/dev/null | head -n 1)" ] && [ -f target/components.stamp ] || touch sdkconfig.defaults; } && \
+	  mkdir -p target && touch target/components.stamp && cargo build --release && \
 	  xtensa-esp32s3-elf-objdump -d $(ELF) | python3 -I tools/check_stack.py && \
 	  cp "$$(ls -t target/xtensa-esp32s3-espidf/release/build/esp-idf-sys-*/out/build/bootloader/bootloader.bin | head -n 1)" target/bootloader.bin'
 	@mkdir -p $(dir $(ELF)) target/remote

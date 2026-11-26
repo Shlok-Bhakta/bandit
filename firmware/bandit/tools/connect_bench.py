@@ -50,7 +50,10 @@ def main():
     verbose = "verbose" in sys.argv[3:]
     port = serial.Serial()
     port.port, port.baudrate, port.timeout = port_name, 921600, 0.1
-    port.dtr = port.rts = False
+    # DTR off: the chip's USB-serial resets on its changes. On the USB device (0.26) it's on, or its
+    # console stays quiet.
+    port.dtr = not any(word in port_name for word in ("Espressif", "JTAG"))
+    port.rts = False
     port.open()
     totals, connects, hosts = [], [], []
     for n in range(1, rounds + 1):

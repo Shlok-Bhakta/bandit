@@ -81,6 +81,7 @@ Compact JSON, always at most 512 bytes. With many hosts it sheds, in order: host
 | `power hold ours\|decline\|off` | (0.24.4) How the band's own requests for fewer skipped events are answered: with `power latency` (the default; the controller sends the band's own anyway), declined (it asks again every 0.2 s), or as asked |
 | `logs` | Resend the log backlog over the Log characteristic |
 | `bench` | (0.15.2) Time the band's hot path on the dongle: a simulated band's motion packets through band-core and the gesture controller, logged as `BENCH: … us a packet` (for comparing builds; a band on its charger sends no motion) |
+| `usb` / `usb device` / `usb serial` / `usb download` | The USB port (0.26): what it is now. `device`: from the next boot (it restarts) a USB keyboard, mouse, media keys and console called Bandit, one more host with no pairing (handle 256; plugged in a while after starting up, it gets the gestures). On trial: a line on its console within 2 minutes keeps it, else the port goes back to the chip's USB-serial and the dongle restarts. `serial`: the chip's USB-serial again (espflash), restarting; `download`: the same, in the ROM's download mode |
 | `reboot` | Restart the dongle |
 
 ## Log (notify)

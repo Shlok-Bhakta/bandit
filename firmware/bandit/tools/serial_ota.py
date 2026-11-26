@@ -13,12 +13,23 @@ package = bytearray(open(path, "rb").read())
 if mode == "tamper": package[100] ^= 1
 port = serial.Serial()
 port.port, port.baudrate, port.timeout, port.write_timeout = device, 921600, 0, 5
-port.dtr = False; port.rts = False
+# DTR off: the chip's USB-serial resets on its changes. On the USB device (0.26) it's on, or its
+# console stays quiet.
+port.dtr = not any(word in device for word in ("Espressif", "JTAG")); port.rts = False
 port.open()
 log, seen = b"", 0
+def read():
+    try: return port.read(65536)
+    except (serial.SerialException, OSError):
+        # The USB device (0.26) goes away while the dongle restarts into the update, and comes back.
+        if port.is_open: port.close()
+        time.sleep(0.5)
+        try: port.open()
+        except (serial.SerialException, OSError): pass
+        return b""
 def replies():
     global log, seen
-    log += port.read(65536)
+    log += read()
     # Only the whole lines not yet looked at (a dongle in a crash loop says a lot).
     complete = log.rfind(b"\n") + 1
     found = re.findall(r"UPDATE reply (8[0-9a-f]) ?([^\r\n\x1b]*)", log[seen:complete].decode(errors="replace"))

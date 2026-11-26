@@ -1,0 +1,3 @@
+# Fetched by the IDF component manager on the first build (needs the registry once).
+dependencies:
+  espressif/esp_tinyusb: "1.7.6"

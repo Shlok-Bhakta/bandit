@@ -88,3 +88,12 @@ CONFIG_SPI_MASTER_ISR_IN_IRAM=n
 # 0x7e0000 0x20000`, then esp-coredump). A dongle updated over the air without it just says so.
 CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
 CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF=y
+
+# The USB device (src/usb.rs, components/bandit_usb): one console and one HID. Its buffers are
+# static (about 7 KB); TinyUSB's task starts only when the device does. The console's output is
+# the log, which comes in bursts at boot and while an update is acknowledged.
+CONFIG_TINYUSB_CDC_ENABLED=y
+CONFIG_TINYUSB_CDC_COUNT=1
+CONFIG_TINYUSB_HID_COUNT=1
+CONFIG_TINYUSB_CDC_RX_BUFSIZE=1024
+CONFIG_TINYUSB_CDC_TX_BUFSIZE=4096

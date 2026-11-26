@@ -5,7 +5,7 @@
 //!
 //! Pure Rust (serde), so the dongle, its host tests and the app's test vectors share one reading.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
@@ -366,6 +366,12 @@ pub fn parse_pattern(text: &str) -> Result<Pattern, String> {
     Ok(pulses)
 }
 
+/// `n` short buzzes (1–5): which host gestures went to, by its number (`host.*` feedback).
+pub fn count_pattern(n: usize) -> Pattern {
+    let text = vec!["60*63"; n.clamp(1, 5)].join(" _190 ");
+    parse_pattern(&text).expect("a count is a valid pattern")
+}
+
 /// How long a pattern lasts (ms).
 pub fn pattern_ms(pattern: &[Pulse]) -> u32 { pattern.last().map_or(0, |p| u32::from(p.at_ms) + u32::from(p.ms)) }
 
@@ -376,7 +382,8 @@ pub enum Feedback {
     Connected,
     /// Something didn't work: no such profile here, no host to switch to, a letter the menu doesn't know.
     Refused,
-    /// Gestures now go to a phone / a computer or TV.
+    /// Gestures now go to a phone / a computer or TV. By default, the host's number in buzzes
+    /// (`count_pattern`): these patterns only when the file gives them.
     HostPhone, HostComputer,
     /// A computer's helper (bandit-mac): an agent finished, asks something, failed.
     AlertDone, AlertQuestion, AlertError,
@@ -645,6 +652,8 @@ pub struct ProfileSet {
     pub buzzes: BTreeMap<String, Pattern>,
     /// What the band buzzes by itself, resolved (None: silent).
     pub feedback: BTreeMap<Feedback, Option<Pattern>>,
+    /// The moments the file gives a pattern of its own (the rest have their defaults).
+    pub custom: BTreeSet<Feedback>,
     /// Bindings for every profile (each profile shares them: `Profile::everywhere`).
     pub everywhere: Arc<Bindings>,
 }
@@ -836,17 +845,19 @@ impl RawFile {
             if !["phone", "computer", "tv"].contains(&key.as_str()) { return Err(Error::new(format!("start.{key}"), "start is for phone, computer and tv")); }
         }
         let mut feedback = BTreeMap::new();
+        let mut custom = BTreeSet::new();
         for (key, name) in &self.feedback {
             let path = format!("feedback.{key}");
             let moment = Feedback::from_name(key).ok_or_else(|| Error::new(&path, format!(
                 "unknown moment (one of {})", Feedback::ALL.map(|(_, n, _)| n).join(", "))))?;
             let pattern = if name == "none" { None } else { Some(find_buzz(name, &buzzes).ok_or_else(|| Error::new(&path, unknown_buzz(name)))?) };
             feedback.insert(moment, pattern);
+            custom.insert(moment);
         }
         for (moment, _, default) in Feedback::ALL {
             feedback.entry(moment).or_insert_with(|| find_buzz(default, &buzzes));
         }
-        Ok(ProfileSet { name: self.name, profiles, menu, start, buzzes, feedback, everywhere })
+        Ok(ProfileSet { name: self.name, profiles, menu, start, buzzes, feedback, custom, everywhere })
     }
 }
 

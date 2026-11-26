@@ -61,6 +61,22 @@ const TELEPHONY_COLLECTION: &[u8] = &[
     0x95, 0x01, 0x81, 0x06, 0x75, 0x07, 0x95, 0x01, 0x81, 0x01, 0xC0,
 ];
 
+/// The computer report map, which the USB device reads too (src/usb.rs).
+pub fn computer_map() -> &'static [u8] {
+    static MAP: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    MAP.get_or_init(|| [KEYBOARD_COLLECTION, MOUSE_COLLECTION, CONSUMER_COLLECTION, TELEPHONY_COLLECTION].concat())
+}
+
+/// Which input report: a characteristic of its own over Bluetooth, its id on USB.
+#[derive(Clone, Copy)]
+enum Report { Keyboard, Mouse, Consumer, Telephony }
+
+impl Report {
+    fn id(self) -> u8 {
+        match self { Report::Keyboard => KEYBOARD_ID, Report::Mouse => MOUSE_ID, Report::Consumer => CONSUMER_ID, Report::Telephony => TELEPHONY_ID }
+    }
+}
+
 const PAIRING_WINDOW: Duration = Duration::from_secs(120);
 /// Hosts that can be connected at once (the band is a separate, client-side link).
 const MAX_HOSTS: usize = 5;
@@ -275,8 +291,8 @@ struct State {
     /// own starts in it.
     legacy_mode: Option<&'static str>,
     pairing: Option<(Kind, Instant)>,
-    /// The active host changed (the band buzzes: once for a phone, twice for a computer).
-    switched: Option<Kind>,
+    /// The active host changed: its kind and its number in the ring (the band buzzes the number).
+    switched: Option<(Kind, usize)>,
     /// The active host's profile changed: that profile's buzz pattern.
     profile_switched: Option<bandit_profiles::Pattern>,
     /// Patterns asked for over the control service (`buzz <name>`, `buzz try <pattern>`).
@@ -306,14 +322,28 @@ impl State {
     fn activate(&mut self, handle: u16) {
         if self.active == Some(handle) { return; }
         let Some(host) = self.hosts.iter().find(|host| host.handle == handle && host.ready) else { return };
+        let kind = host.kind;
         self.active = Some(handle);
         self.preferred = host.addr;
-        self.switched = Some(host.kind);
+        self.switched = Some((kind, self.number(handle)));
         self.generation += 1;
         info!("ROUTE: gestures now go to {} ({})", host.name, host.kind.word());
     }
 
     fn known_index(&self, addr: [u8; 6]) -> Option<usize> { self.known.iter().position(|known| known.addr == addr) }
+
+    /// The connected hosts in the order `host:next` steps through them: the order they were
+    /// first paired in (the saved list's), not the order they connected in today, so the same
+    /// flicks reach the same host every day.
+    fn ring(&self) -> Vec<u16> {
+        let mut ready: Vec<(usize, u16)> = self.hosts.iter().filter(|host| host.ready)
+            .map(|host| (host.addr.and_then(|addr| self.known_index(addr)).unwrap_or(usize::MAX), host.handle)).collect();
+        ready.sort();
+        ready.into_iter().map(|(_, handle)| handle).collect()
+    }
+
+    /// A host's number in the ring, from 1.
+    fn number(&self, handle: u16) -> usize { self.ring().iter().position(|&h| h == handle).map_or(1, |i| i + 1) }
 
     /// A host's profile in `set`: its own, if the set has it and allows the host, else `profile_for`.
     fn effective(&self, set: &ProfileSet, host: &Host) -> usize {
@@ -396,7 +426,7 @@ impl Remote {
         hid.pnp(0x02, 0x16C0, 0x27DE, 0x0600);
         hid.hid_info(0x00, 0x01);
         let phone_map = [CONSUMER_COLLECTION, TELEPHONY_COLLECTION, MOUSE_COLLECTION].concat();
-        let computer_map = [KEYBOARD_COLLECTION, MOUSE_COLLECTION, CONSUMER_COLLECTION, TELEPHONY_COLLECTION].concat();
+        let computer_map = computer_map();
         hid.report_map(&phone_map);
         // Hosts show this as Bandit's battery: the band's last reading (0 until the first one).
         let battery_level = nvs.get_u8("bat").ok().flatten().unwrap_or(0);
@@ -448,7 +478,7 @@ impl Remote {
         let report_map = block_on_characteristic(hid.hid_service(), BleUuid::Uuid16(0x2a4b));
         report_map.lock().on_read(move |characteristic, desc| {
             let computer = map_owner.kind_of(desc.conn_handle()).is_some_and(Kind::keyboard);
-            characteristic.set_value(if computer { &computer_map } else { &phone_map });
+            characteristic.set_value(if computer { computer_map } else { &phone_map });
         });
 
         let on_connect = remote.clone();
@@ -508,11 +538,16 @@ impl Remote {
     }
 
     fn disconnected(&self, desc: &BLEConnDesc, reason: Result<(), esp32_nimble::BLEError>) {
-        let mut state = self.0.state.lock().unwrap();
         let handle = desc.conn_handle();
-        let name = state.hosts.iter().find(|host| host.handle == handle).map(|host| host.name.clone()).unwrap_or_default();
+        let name = self.0.state.lock().unwrap().hosts.iter().find(|host| host.handle == handle).map(|host| host.name.clone()).unwrap_or_default();
         info!("HOST: {name} disconnected ({reason:?})");
         crate::ancs::forget(handle);
+        self.remove_host(handle);
+    }
+
+    /// A host went away: the next connected one gets the gestures, if it had them.
+    fn remove_host(&self, handle: u16) {
+        let mut state = self.0.state.lock().unwrap();
         state.hosts.retain(|host| host.handle != handle);
         if state.held.is_some_and(|(h, ..)| h == handle) { state.held = None; }
         if state.active == Some(handle) {
@@ -573,13 +608,52 @@ impl Remote {
             host.ready = true;
             host.profile = profile;
         }
-        // A device that just paired gets the gestures: that's what you're setting up.
-        if state.active.is_none() || state.preferred == Some(addr) || known.is_none() {
+        // A device that just paired gets the gestures: that's what you're setting up. So does any
+        // host while the USB one only has them for want of another (`usb_changed`).
+        let fallback = state.active == Some(crate::usb::HANDLE) && state.preferred != Some(crate::usb::ADDR);
+        if state.active.is_none() || fallback || state.preferred == Some(addr) || known.is_none() {
             state.activate(handle);
         }
         drop(state);
         if kind.computer() || kind == Kind::Phone { request_fast_link(handle); }
         if kind == Kind::Phone { crate::ancs::watch(handle); }
+        if known.is_none() { self.save_known(); }
+        self.save_preferred();
+    }
+
+    /// A computer configured the USB device (`mounted`), or let it go (src/usb.rs). It's a
+    /// computer host like a paired one, saved under `usb::ADDR`; plugged in after the dongle
+    /// started (`hot`), or chosen last time, it gets the gestures, else only while no other host has them.
+    pub fn usb_changed(&self, mounted: bool, hot: bool) {
+        if !mounted {
+            info!("HOST: USB unplugged");
+            return self.remove_host(crate::usb::HANDLE);
+        }
+        let addr = crate::usb::ADDR;
+        let mut state = self.0.state.lock().unwrap();
+        let known = state.known_index(addr);
+        let (kind, name) = match known {
+            Some(index) => (state.known[index].kind, state.known[index].name.clone()),
+            None => {
+                state.known.push(Known { addr, kind: Kind::Mac, name: "USB".into(), profile: String::new() });
+                (Kind::Mac, "USB".to_string())
+            }
+        };
+        let set = profiles::current();
+        let profile = set.profiles[state.profile_for(&set, Some(addr), kind)].id.clone();
+        info!("HOST: {name} plugged in over USB ({})", kind.word());
+        state.hosts.retain(|host| host.handle != crate::usb::HANDLE);
+        state.hosts.push(Host { handle: crate::usb::HANDLE, addr: Some(addr), kind, name, ready: true, profile, home: None, stack: Vec::new(), app: None });
+        if hot || state.preferred == Some(addr) {
+            state.activate(crate::usb::HANDLE);
+        } else if state.active.is_none() {
+            // Something to send gestures to until the host you last chose connects: at boot the
+            // computer it lives on is configured before any Bluetooth host is back.
+            let preferred = state.preferred;
+            state.activate(crate::usb::HANDLE);
+            state.preferred = preferred;
+        }
+        drop(state);
         if known.is_none() { self.save_known(); }
         self.save_preferred();
     }
@@ -824,12 +898,13 @@ impl Remote {
 
     fn retarget(&self, choose: impl FnOnce(&[u16], Option<u16>) -> Option<u16>) -> bool {
         let mut state = self.0.state.lock().unwrap();
-        let ready: Vec<u16> = state.hosts.iter().filter(|host| host.ready).map(|host| host.handle).collect();
+        let ready = state.ring();
         let next = choose(&ready, state.active);
         let Some(next) = next else { return false };
         if state.active == Some(next) {
             // Re-targeting the active host still buzzes, so "where are my keys going?" has an answer.
-            state.switched = state.hosts.iter().find(|host| host.handle == next).map(|host| host.kind);
+            let number = state.number(next);
+            state.switched = state.hosts.iter().find(|host| host.handle == next).map(|host| (host.kind, number));
             return true;
         }
         state.activate(next);
@@ -848,7 +923,7 @@ impl Remote {
 
     pub fn take_alert(&self) -> Option<Alert> { self.0.state.lock().unwrap().alerts.pop_front() }
 
-    pub fn take_switched(&self) -> Option<Kind> { self.0.state.lock().unwrap().switched.take() }
+    pub fn take_switched(&self) -> Option<(Kind, usize)> { self.0.state.lock().unwrap().switched.take() }
 
     pub fn open_pairing(&self, kind: Option<Kind>) {
         let mut state = self.0.state.lock().unwrap();
@@ -900,7 +975,7 @@ impl Remote {
         let profile = state.hosts.iter().find(|host| host.handle == handle).map(|host| set.profiles[state.effective(&set, host)].id.clone());
         if let Some(host) = state.hosts.iter_mut().find(|host| host.handle == handle) { host.profile = profile.unwrap_or_default(); }
         state.generation += 1;
-        if state.active == Some(handle) { state.switched = Some(kind); }
+        if state.active == Some(handle) { state.switched = Some((kind, state.number(handle))); }
         drop(state);
         self.save_known();
         info!("HOSTS: {name} is a {}", kind.word());
@@ -916,6 +991,8 @@ impl Remote {
         drop(state);
         self.save_known();
         info!("HOSTS: forgetting {name}");
+        // Over USB there's nothing to disconnect: it's known again as "USB" while it stays plugged in.
+        if handle == crate::usb::HANDLE { return true; }
         let device = BLEDevice::take();
         let _ = device.get_server().disconnect(handle);
         if let Some(addr) = addr {
@@ -960,6 +1037,18 @@ impl Remote {
                                        set.profiles[state.effective(&set, host)].id.clone())).collect()
     }
 
+    /// One report to host `handle`, over Bluetooth or USB.
+    fn notify(&self, report: Report, data: &[u8], handle: u16) -> Result<(), String> {
+        if handle == crate::usb::HANDLE {
+            return if crate::usb::report(report.id(), data) { Ok(()) } else { Err("not sent over USB".into()) };
+        }
+        let characteristic = match report {
+            Report::Keyboard => &self.0.keyboard, Report::Mouse => &self.0.mouse,
+            Report::Consumer => &self.0.consumer, Report::Telephony => &self.0.telephony,
+        };
+        characteristic.lock().notify_with(data, handle).map_err(|error| format!("{error:?}"))
+    }
+
     /// One key, with exactly these modifiers, on the active computer (the Cardputer's keyboard
     /// typing): not logged, since it could be a password. False when there's no computer to type on.
     pub fn press_key(&self, modifiers: u8, usage: u8) -> bool {
@@ -971,10 +1060,9 @@ impl Remote {
                 _ => return false,
             }
         };
-        let keyboard = self.0.keyboard.lock();
-        let sent = keyboard.notify_with(&[modifiers, 0, usage, 0, 0, 0, 0, 0], handle);
+        let sent = self.notify(Report::Keyboard, &[modifiers, 0, usage, 0, 0, 0, 0, 0], handle);
         esp_idf_svc::hal::delay::FreeRtos::delay_ms(10);
-        let _ = keyboard.notify_with(&[0; 8], handle);
+        let _ = self.notify(Report::Keyboard, &[0; 8], handle);
         if let Err(error) = &sent { warn!("a typed key failed: {error:?}"); }
         sent.is_ok()
     }
@@ -997,7 +1085,7 @@ impl Remote {
             (host.handle, host.name.clone(), host.kind)
         };
         let modifiers = kind.modifiers(modifiers);
-        let sent = self.0.keyboard.lock().notify_with(&[modifiers, 0, usage, 0, 0, 0, 0, 0], handle);
+        let sent = self.notify(Report::Keyboard, &[modifiers, 0, usage, 0, 0, 0, 0, 0], handle);
         info!("HOLD {modifiers:#04x}+{usage:#04x} on {name}: {sent:?}");
         if sent.is_ok() { self.0.state.lock().unwrap().held = Some((handle, modifiers, usage)); }
         sent.ok().map(|_| handle)
@@ -1012,7 +1100,7 @@ impl Remote {
             let host = state.active.and_then(|active| state.hosts.iter().find(|host| host.handle == active))?;
             (host.handle, host.name.clone())
         };
-        let sent = self.0.consumer.lock().notify_with(&[1u8 << (key as u8)], handle);
+        let sent = self.notify(Report::Consumer, &[1u8 << (key as u8)], handle);
         info!("HOLD {key:?} on {name}: {sent:?}");
         sent.ok().map(|_| handle)
     }
@@ -1020,7 +1108,7 @@ impl Remote {
     /// Lets go of the media key held on `handle`.
     pub fn release_media(&self, handle: u16) {
         let _keys = self.0.keys.lock().unwrap();
-        let sent = self.0.consumer.lock().notify_with(&[0], handle);
+        let sent = self.notify(Report::Consumer, &[0], handle);
         info!("RELEASE media key on host {handle}: {sent:?}");
     }
 
@@ -1032,7 +1120,7 @@ impl Remote {
             let Some(host) = state.active.and_then(|active| state.hosts.iter().find(|host| host.handle == active)) else { return false };
             host.handle
         };
-        let sent = self.0.mouse.lock().notify_with(&[buttons, dx as u8, dy as u8, wheel as u8], handle);
+        let sent = self.notify(Report::Mouse, &[buttons, dx as u8, dy as u8, wheel as u8], handle);
         if let Err(error) = &sent { warn!("mouse report to host {handle} failed: {error:?}"); }
         sent.is_ok()
     }
@@ -1066,7 +1154,7 @@ impl Remote {
             let mut state = self.0.state.lock().unwrap();
             if state.held.is_some_and(|(h, ..)| h == handle) { state.held = None; }
         }
-        let sent = self.0.keyboard.lock().notify_with(&[0; 8], handle);
+        let sent = self.notify(Report::Keyboard, &[0; 8], handle);
         info!("RELEASE on host {handle}: {sent:?}");
     }
 
@@ -1080,9 +1168,9 @@ impl Remote {
                 None => { info!("{action:?} (no host connected)"); return; }
             }
         };
-        let (characteristic, press, release): (&Arc<Mutex<BLECharacteristic>>, Vec<u8>, Vec<u8>) = match action {
-            Action::Media(key) => (&self.0.consumer, vec![1u8 << (key as u8)], vec![0]),
-            Action::PhoneMute => (&self.0.telephony, vec![1], vec![0]),
+        let (report, press, release): (Report, Vec<u8>, Vec<u8>) = match action {
+            Action::Media(key) => (Report::Consumer, vec![1u8 << (key as u8)], vec![0]),
+            Action::PhoneMute => (Report::Telephony, vec![1], vec![0]),
             Action::Key { modifiers, usage } => {
                 if !kind.keyboard() {
                     info!("{action:?} skipped: {name} is a phone (no keyboard)");
@@ -1091,15 +1179,15 @@ impl Remote {
                 // A report is every key down at once: a held chord (push-to-talk) stays down
                 // through the key, its modifiers with it.
                 match held {
-                    Some((_, held_mods, held_usage)) => (&self.0.keyboard, vec![held_mods | kind.modifiers(modifiers), 0, held_usage, usage, 0, 0, 0, 0],
+                    Some((_, held_mods, held_usage)) => (Report::Keyboard, vec![held_mods | kind.modifiers(modifiers), 0, held_usage, usage, 0, 0, 0, 0],
                                                          vec![held_mods, 0, held_usage, 0, 0, 0, 0, 0]),
-                    None => (&self.0.keyboard, vec![kind.modifiers(modifiers), 0, usage, 0, 0, 0, 0, 0], vec![0; 8]),
+                    None => (Report::Keyboard, vec![kind.modifiers(modifiers), 0, usage, 0, 0, 0, 0, 0], vec![0; 8]),
                 }
             }
         };
-        let sent = characteristic.lock().notify_with(&press, handle);
+        let sent = self.notify(report, &press, handle);
         esp_idf_svc::hal::delay::FreeRtos::delay_ms(15);
-        let _ = characteristic.lock().notify_with(&release, handle);
+        let _ = self.notify(report, &release, handle);
         match sent {
             Ok(()) => info!("{action:?} sent to {name}"),
             Err(error) => warn!("{action:?} to {name} failed: {error:?} (not subscribed: re-pair it if this persists)"),

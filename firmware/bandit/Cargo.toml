@@ -1,6 +1,6 @@
 [package]
 name = "bandit"
-version = "0.25.2"
+version = "0.26.5"
 edition = "2021"
 description = "Meta Neural Band dongle: connects to the band with its owner key (band-core) and exposes it as system input"
 license = "MIT"
@@ -64,6 +64,10 @@ bandit-profiles = { path = "../bandit-profiles" }
 swipe = { path = "../swipe" }
 # The Cardputer's games, played with the band (src/games.rs).
 bandit-games = { path = "../bandit-games" }
+
+# The USB device's C side (TinyUSB, fetched by the IDF component manager): src/usb.rs.
+[[package.metadata.esp-idf-sys.extra_components]]
+component_dirs = ["components/bandit_usb"]
 
 [build-dependencies]
 embuild = "0.33"

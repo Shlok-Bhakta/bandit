@@ -21,6 +21,7 @@ mod profiles;
 mod queue;
 mod remote;
 mod scroll;
+mod usb;
 
 use std::io::BufRead;
 use std::time::{Duration, Instant};
@@ -244,7 +245,15 @@ fn load_owner(nvs: &EspNvs<NvsDefault>) -> Option<EnrollmentIdentity> {
 
 /// Reads serial lines; `OWNER <base64 key or air-gestures JSON owner_key>` provisions the key.
 fn spawn_serial_reader(partition: EspDefaultNvsPartition, remote: Remote) {
-    if let Some(uart) = control::uart() { spawn_uart_reader(uart, partition.clone(), remote.clone()); }
+    if let Some(uart) = control::uart() {
+        spawn_line_reader(c"uart", partition.clone(), remote.clone(), false,
+                          move |buffer| uart.read(buffer, esp_idf_svc::hal::delay::BLOCK).unwrap_or(0));
+    }
+    // The USB device's console instead of the chip's USB-serial, which it took the port from.
+    if usb::on() {
+        spawn_line_reader(c"serial", partition, remote, true, |buffer| usb::read(buffer, Duration::from_secs(1)));
+        return;
+    }
     unsafe {
         let mut config = esp_idf_svc::sys::usb_serial_jtag_driver_config_t { tx_buffer_size: 1024, rx_buffer_size: 4096 };
         esp_idf_svc::sys::usb_serial_jtag_driver_install(&mut config);
@@ -265,19 +274,22 @@ fn spawn_serial_reader(partition: EspDefaultNvsPartition, remote: Remote) {
         .expect("serial reader thread");
 }
 
-/// The same commands from the EXT header's serial port (`control::init_uart`).
-fn spawn_uart_reader(uart: &'static esp_idf_svc::hal::uart::UartDriver<'static>, partition: EspDefaultNvsPartition, remote: Remote) {
-    let spawned = memory::spawn(c"uart", 6144, move || {
+/// The same commands from the EXT header's serial port (`control::init_uart`) or the USB device's
+/// console (`usb`: its lines keep a device on trial).
+fn spawn_line_reader(name: &'static std::ffi::CStr, partition: EspDefaultNvsPartition, remote: Remote, usb: bool,
+                     mut read: impl FnMut(&mut [u8]) -> usize + Send + 'static) {
+    let spawned = memory::spawn(name, 6144, move || {
         let mut nvs = match EspNvs::new(partition, "np", true) {
             Ok(nvs) => nvs,
-            Err(error) => { error!("uart: NVS unavailable: {error}"); return; }
+            Err(error) => { error!("{name:?}: NVS unavailable: {error}"); return; }
         };
         let (mut line, mut buffer) = (Vec::new(), [0u8; 128]);
         loop {
-            let n = uart.read(&mut buffer, esp_idf_svc::hal::delay::BLOCK).unwrap_or(0);
+            let n = read(&mut buffer);
             for &byte in &buffer[..n] {
                 match byte {
                     b'\n' => {
+                        if usb { usb::heard(&mut nvs); }
                         if let Ok(text) = std::str::from_utf8(&line) { handle_serial(text.trim(), &mut nvs, &remote); }
                         line.clear();
                     }
@@ -288,7 +300,7 @@ fn spawn_uart_reader(uart: &'static esp_idf_svc::hal::uart::UartDriver<'static>,
             }
         }
     });
-    if let Err(error) = spawned { error!("uart reader thread: {error}"); }
+    if let Err(error) = spawned { error!("{name:?} reader thread: {error}"); }
 }
 
 /// `UNPAIR` over serial: forget the Bluetooth pairing with the band (it re-pairs in pairing mode).
@@ -819,6 +831,7 @@ fn main() -> anyhow::Result<()> {
     let partition = EspDefaultNvsPartition::take()?;
     let nvs = EspNvs::new(partition.clone(), "np", true)?;
     adopt_identity(&nvs);
+    usb::start(&partition, remote::computer_map());
     mark("NVS");
     // Bluetooth's buffer pools and tasks, kept for good: what doesn't fit 48 KB of the main region
     // goes to the spare ones (they then hold 41 KB of it, 0.15.2). 32 KB was too few on a chip's
@@ -844,6 +857,7 @@ fn main() -> anyhow::Result<()> {
     spawn_serial_reader(partition, remote.clone());
     watch_boot_button();
     cardputer::start(remote.clone());
+    usb::watch(remote.clone());
     mark("threads");
     let steps: Vec<String> = marks.windows(2).map(|pair| format!("{} {} B", pair[1].0, pair[0].1 as isize - pair[1].1 as isize)).collect();
     info!("memory at boot: {} B free at start; {}; {} B free now", marks[0].1, steps.join(", "), memory::free());

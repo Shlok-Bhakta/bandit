@@ -89,7 +89,7 @@ dependencies = [
 
 [[package]]
 name = "bandit"
-version = "0.25.2"
+version = "0.26.5"
 dependencies = [
  "anyhow",
  "band-core",

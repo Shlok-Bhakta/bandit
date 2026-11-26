@@ -47,6 +47,7 @@ struct ProfilesView: View {
                         Button { _ = store.addProfile() } label: { Label("Blank", systemImage: "square.dashed") }
                         Button { _ = store.addCameraProfile() } label: { Label("Camera shutter", systemImage: "camera") }
                         Button { _ = store.addSamsungTVProfile() } label: { Label("Samsung TV", systemImage: "tv") }
+                        Button { _ = store.addTCLTVProfile() } label: { Label("TCL TV (Google TV)", systemImage: "tv") }
                     } label: { Label("New profile", systemImage: "plus.circle") }
                 }
             } header: {

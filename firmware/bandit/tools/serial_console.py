@@ -13,7 +13,9 @@ import serial
 
 port = serial.Serial()
 port.port, port.baudrate, port.timeout = sys.argv[1], 921600, 0.1
-port.dtr = False
+# DTR off: the chip's USB-serial resets on its changes. On the USB device (0.26) it's on, or its
+# console stays quiet.
+port.dtr = not any(word in sys.argv[1] for word in ("Espressif", "JTAG"))
 port.rts = False
 port.open()
 seconds = float(sys.argv[2])

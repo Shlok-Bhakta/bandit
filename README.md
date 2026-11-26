@@ -44,6 +44,8 @@ Meta Neural Band ────── owner key ──────▶  Bandit dong
 - **Write in the air.** The band's handwriting model types on a computer; one letter in the menu
   runs anything you've put there.
 - **Air mouse.** Hold a pinch and move your wrist.
+- **Switch devices from anywhere.** Pinch and flick sideways; the band buzzes which one you're on.
+- **USB.** Plug the dongle into any computer: it's a keyboard and mouse called Bandit, no pairing.
 - **Phone calls.** A ringing iPhone buzzes the band; a gesture answers or hangs up.
 - **Copilot.** The band buzzes when an agent finishes, asks you something, or fails.
 - **Updates over the air,** signed with your own key, with automatic rollback.

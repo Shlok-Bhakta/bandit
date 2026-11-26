@@ -1015,7 +1015,7 @@ impl<'d> Ui<'d> {
 
     /// On a charger: a computer on the USB port, or the battery climbing.
     fn own_charging(&self) -> bool {
-        self.rising || unsafe { esp_idf_svc::sys::usb_serial_jtag_is_connected() }
+        self.rising || crate::usb::mounted() || unsafe { esp_idf_svc::sys::usb_serial_jtag_is_connected() }
     }
 
     fn own_battery(&self) -> Option<u8> {

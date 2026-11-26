@@ -991,8 +991,12 @@ impl<'a> Controller<'a> {
                 self.voice = None;
             }
         }
-        if let Some(kind) = self.remote.take_switched() {
-            self.feedback(now, if kind == Kind::Phone { Feedback::HostPhone } else { Feedback::HostComputer });
+        // Where gestures go now, by the host's number in the ring: 1, 2, 3 short buzzes... (or
+        // the set's own `host.phone` / `host.computer` pattern).
+        if let Some((kind, number)) = self.remote.take_switched() {
+            let moment = if kind == Kind::Phone { Feedback::HostPhone } else { Feedback::HostComputer };
+            if crate::profiles::current().custom.contains(&moment) { self.feedback(now, moment) }
+            else { self.play(now, &bandit_profiles::count_pattern(number)) }
         }
         if let Some(pattern) = self.remote.take_profile_switched() {
             self.play(now, &pattern);

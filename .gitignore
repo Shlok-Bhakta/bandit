@@ -30,3 +30,7 @@ firmware/dist/
 # Local build settings and tokens
 .env
 
+
+# Host builds and Python caches.
+firmware/bandit-profiles/target/
+__pycache__/

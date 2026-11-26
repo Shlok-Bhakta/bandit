@@ -21,7 +21,9 @@ BOOT_WAIT = 4.0
 def open_port(name):
     port = serial.Serial()
     port.port, port.baudrate, port.timeout = name, 921600, 0.1
-    port.dtr = False
+    # DTR off: the chip's USB-serial resets on its changes. On the USB device (0.26) it's on, or its
+    # console stays quiet.
+    port.dtr = not any(word in name for word in ("Espressif", "JTAG"))
     port.rts = False
     port.open()
     return port

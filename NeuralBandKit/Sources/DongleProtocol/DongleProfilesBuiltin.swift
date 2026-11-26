@@ -22,6 +22,10 @@ extension GestureProfileSet {
     "computer": "media",
     "tv": "tv"
   },
+  "everywhere": {
+    "flick.left": "host:previous",
+    "flick.right": "host:next"
+  },
   "profiles": [
     {
       "id": "media",

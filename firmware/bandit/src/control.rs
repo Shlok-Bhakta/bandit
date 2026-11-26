@@ -77,7 +77,8 @@ pub static BAND_LIVE: AtomicBool = AtomicBool::new(false);
 /// How strongly connection `handle`'s last packet arrived, in dBm.
 pub fn rssi(handle: u16) -> Option<i8> {
     let mut rssi = 0i8;
-    (handle != NO_LINK && unsafe { esp_idf_svc::sys::ble_gap_conn_rssi(handle, &mut rssi) } == 0).then_some(rssi)
+    // Not the USB host's (NimBLE logs every unknown handle it's asked about).
+    (handle != NO_LINK && handle != crate::usb::HANDLE && unsafe { esp_idf_svc::sys::ble_gap_conn_rssi(handle, &mut rssi) } == 0).then_some(rssi)
 }
 
 pub fn band_rssi() -> Option<i8> { rssi(BAND_LINK.load(Ordering::Relaxed)) }
@@ -425,7 +426,8 @@ impl log::Log for Tee {
 
     fn log(&self, record: &log::Record) {
         if !self.enabled(record.metadata()) { return; }
-        ESP.log(record);
+        // The USB device's console has the port the chip's USB-serial (stdout) had.
+        if crate::usb::on() { crate::usb::write(esp_line(record).as_bytes()) } else { ESP.log(record) }
         if let Some(uart) = UART.get() { uart_line(uart, record); }
         let level = match record.level() { log::Level::Error => "E", log::Level::Warn => "W", _ => "I" };
         let uptime = unsafe { esp_idf_svc::sys::esp_timer_get_time() } / 1000;
@@ -469,11 +471,9 @@ pub fn init_uart() {
 
 pub fn uart() -> Option<&'static esp_idf_svc::hal::uart::UartDriver<'static>> { UART.get() }
 
-/// One log line as ESP-IDF writes it (`I (1234) bandit::ota: …`), so the serial tools read it the
-/// same, or dropped (and counted) if the port's buffer hasn't room.
+/// A log line out of the back header's port, or dropped (and counted) if its buffer hasn't room.
 fn uart_line(uart: &esp_idf_svc::hal::uart::UartDriver<'static>, record: &log::Record) {
-    let marker = match record.level() { log::Level::Error => "E", log::Level::Warn => "W", _ => "I" };
-    let line = format!("{marker} ({}) {}: {}\r\n", unsafe { esp_idf_svc::sys::esp_log_timestamp() }, record.target(), record.args());
+    let line = esp_line(record);
     let mut free = 0usize;
     unsafe { esp_idf_svc::sys::uart_get_tx_buffer_free_size(uart.port(), &mut free) };
     if free < line.len() {
@@ -483,6 +483,12 @@ fn uart_line(uart: &esp_idf_svc::hal::uart::UartDriver<'static>, record: &log::R
     let dropped = UART_DROPPED.swap(0, Ordering::Relaxed);
     if dropped > 0 { let _ = uart.write(format!("W ({}) bandit: UART: {dropped} lines dropped\r\n", unsafe { esp_idf_svc::sys::esp_log_timestamp() }).as_bytes()); }
     let _ = uart.write(line.as_bytes());
+}
+
+/// One log line as ESP-IDF writes it (`I (1234) bandit::ota: …`), so the serial tools read it the same.
+fn esp_line(record: &log::Record) -> String {
+    let marker = match record.level() { log::Level::Error => "E", log::Level::Warn => "W", _ => "I" };
+    format!("{marker} ({}) {}: {}\r\n", unsafe { esp_idf_svc::sys::esp_log_timestamp() }, record.target(), record.args())
 }
 
 pub fn init_logging() {
@@ -897,6 +903,7 @@ pub fn run(remote: &Remote, line: &str, from: Option<u16>) {
         "memory" if rest == "regions" => crate::memory::print_regions(),
         "memory" if rest.starts_with("threads") => crate::memory::thread_test(rest[7..].trim().parse().unwrap_or(10)),
         "memory" if rest.starts_with("test") => remote.memtest(rest[4..].trim().parse().unwrap_or(20)),
+        "usb" => crate::usb::command(remote.nvs(), rest),
         "reboot" => {
             info!("CONTROL: rebooting");
             std::thread::sleep(Duration::from_millis(300));

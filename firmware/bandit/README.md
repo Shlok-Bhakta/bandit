@@ -132,10 +132,37 @@ connect **Bandit** in its Bluetooth settings within 2 minutes. A device that jus
 pairs outside a window is disconnected and its pairing deleted. (Pairings from before v0.6 were
 adopted as phones.)
 
-The first host to connect becomes active; the dongle remembers your last choice. Switch with the
-letter menu (below): `p` for the previous host, `l` (or `1`) for the next; or tap the host in the
-app. The band buzzes once for a phone, twice for a computer (three times: no host to switch to). When the active host leaves, gestures move to another one and
-come back when it returns.
+The first host to connect becomes active; the dongle remembers your last choice. Switch from any
+profile with one pinch (v0.26, the built-in set's `everywhere`): pinch, hold and flick the wrist
+right for the next host, left for the previous; flick again before letting go to go further. Or
+the letter menu (below): `p` for the previous host, `l` (or `1`) for the next; or tap the host in
+the app. Hosts come in the order they were first paired, whichever connected first today, and the
+band buzzes the host's number: one short buzz for the first, two for the second, and so on (a long
+one: no host to switch to). Each host comes back in its own last profile. When the active host
+leaves, gestures move to another one and come back when it returns.
+
+**Two TVs.** Each TV remembers its own profile: the app's New profile menu has Samsung TV (Tizen:
+Esc is Back, F5 Home, F9 and F10 the volume) and TCL TV (Google TV: Esc is Back, Alt+Esc Home,
+the media volume keys); switch each TV to its own once. A Roku TCL takes no Bluetooth keyboard.
+
+## USB: a keyboard and mouse with no pairing (v0.26)
+
+`usb device` (CONTROL.md) makes the USB-C port a USB device called **Bandit**: a keyboard, mouse
+and media keys (the computer report map, the same reports as over Bluetooth) and a serial console
+(the same commands and logs). Plug it into anyone's computer, or a TV's USB port, and it's one more
+host, handle 256, with nothing to pair: plugged in more than 20 s after the dongle started, it
+gets the gestures at once (at boot, as on a computer it lives on, it doesn't). It's a computer
+(⌘ shortcuts) until told otherwise (`kind 256 windows`), and remembered like a paired one.
+
+The port is one or the other: the device replaces the chip's USB-serial, and espflash needs that.
+`usb serial` gives it back, `usb download` puts the chip in the ROM's download mode, and updates
+work over the device's console as over any port (`make ota-test REMOTE_PORT=<its port>`: on kiwi,
+/dev/serial/by-id/usb-Bandit_Bandit_<chip MAC>-if00; opening it doesn't reset the chip). A new
+`usb device` runs on trial: with no line on its console within 2 minutes it gives the port back
+and restarts, so a device a computer can't talk to never locks the console out. It uses Espressif's
+USB vendor ID with TinyUSB's product ID for a console and a HID (303a:4005), so an ESP32 udev rule
+covers it. The C side is components/bandit_usb (esp_tinyusb 1.7.6, fetched by the IDF component
+manager on the first build).
 
 ## Connecting fast (v0.10.1)
 
