@@ -608,10 +608,8 @@ impl Remote {
             host.ready = true;
             host.profile = profile;
         }
-        // A device that just paired gets the gestures: that's what you're setting up. So does any
-        // host while the USB one only has them for want of another (`usb_changed`).
-        let fallback = state.active == Some(crate::usb::HANDLE) && state.preferred != Some(crate::usb::ADDR);
-        if state.active.is_none() || fallback || state.preferred == Some(addr) || known.is_none() {
+        // A device that just paired gets the gestures: that's what you're setting up.
+        if state.active.is_none() || state.preferred == Some(addr) || known.is_none() {
             state.activate(handle);
         }
         drop(state);
@@ -621,12 +619,13 @@ impl Remote {
         self.save_preferred();
     }
 
-    /// A computer configured the USB device (`mounted`), or let it go (src/usb.rs). It's a
-    /// computer host like a paired one, saved under `usb::ADDR`; plugged in after the dongle
-    /// started (`hot`), or chosen last time, it gets the gestures, else only while no other host has them.
-    pub fn usb_changed(&self, mounted: bool, hot: bool) {
-        if !mounted {
-            info!("HOST: USB unplugged");
+    /// A computer started using the USB device, or stopped: unplugged or asleep (src/usb.rs). It's
+    /// a computer host like a paired one while it does, saved under `usb::ADDR`, and gets the
+    /// gestures if it was just plugged in (`plugged`: that's asking for them); a computer waking
+    /// up only if it had them.
+    pub fn usb_changed(&self, in_use: bool, plugged: bool) {
+        if !in_use {
+            info!("HOST: USB unplugged (or its computer is asleep)");
             return self.remove_host(crate::usb::HANDLE);
         }
         let addr = crate::usb::ADDR;
@@ -644,14 +643,8 @@ impl Remote {
         info!("HOST: {name} plugged in over USB ({})", kind.word());
         state.hosts.retain(|host| host.handle != crate::usb::HANDLE);
         state.hosts.push(Host { handle: crate::usb::HANDLE, addr: Some(addr), kind, name, ready: true, profile, home: None, stack: Vec::new(), app: None });
-        if hot || state.preferred == Some(addr) {
+        if plugged || state.preferred == Some(addr) || state.active.is_none() {
             state.activate(crate::usb::HANDLE);
-        } else if state.active.is_none() {
-            // Something to send gestures to until the host you last chose connects: at boot the
-            // computer it lives on is configured before any Bluetooth host is back.
-            let preferred = state.preferred;
-            state.activate(crate::usb::HANDLE);
-            state.preferred = preferred;
         }
         drop(state);
         if known.is_none() { self.save_known(); }

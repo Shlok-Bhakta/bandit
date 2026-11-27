@@ -146,6 +146,14 @@ int bandit_usb_start(const char *serial, const uint8_t *report_map, uint16_t rep
 
 bool bandit_usb_mounted(void) { return tud_mounted(); }
 
+bool bandit_usb_in_use(void) { return tud_mounted() && !tud_suspended(); }
+
+static volatile uint32_t s_mounts;
+
+void tud_mount_cb(void) { s_mounts++; }
+
+uint32_t bandit_usb_mounts(void) { return s_mounts; }
+
 bool bandit_usb_report(uint8_t id, const uint8_t *data, uint8_t len) {
     if (!tud_mounted()) return false;
     if (tud_suspended()) { tud_remote_wakeup(); return false; }

@@ -11,6 +11,12 @@
 int bandit_usb_start(const char *serial, const uint8_t *report_map, uint16_t report_map_len);
 // Configured by a host (asleep or not: a report wakes it).
 bool bandit_usb_mounted(void);
+// Configured and not suspended: a computer is using it (unplugged reads as suspended: the port
+// can't see VBUS; so does a computer asleep).
+bool bandit_usb_in_use(void);
+// How many times a host has configured it since boot: a new number is a new plug (or a host that
+// started again).
+uint32_t bandit_usb_mounts(void);
 // One input report (`data` without its id); waits up to 20 ms for the endpoint.
 bool bandit_usb_report(uint8_t id, const uint8_t *data, uint8_t len);
 // Console input: waits up to `timeout_ms` for bytes.

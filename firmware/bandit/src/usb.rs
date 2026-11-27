@@ -23,13 +23,17 @@ pub const HANDLE: u16 = 0x100;
 pub const ADDR: [u8; 6] = *b"USB\0\0\0";
 const KEY: &str = "usb";
 const TRIAL: Duration = Duration::from_secs(120);
-/// Plugged in later than this after starting, the computer gets the gestures: plugging in is
-/// asking for it. At boot (a computer the dongle lives on) it doesn't.
+/// A computer that has the port this soon after starting is the one the dongle lives on (kiwi:
+/// power and the console), not a host, until it's plugged in again: plugging in is asking for it.
 const HOT_PLUG: Duration = Duration::from_secs(20);
+/// In use or not for this long before it counts (a suspend can be a blip).
+const STEADY: Duration = Duration::from_secs(1);
 
 extern "C" {
     fn bandit_usb_start(serial: *const core::ffi::c_char, report_map: *const u8, report_map_len: u16) -> i32;
     fn bandit_usb_mounted() -> bool;
+    fn bandit_usb_in_use() -> bool;
+    fn bandit_usb_mounts() -> u32;
     fn bandit_usb_report(id: u8, data: *const u8, len: u8) -> bool;
     fn bandit_usb_read(buffer: *mut u8, len: usize, timeout_ms: u32) -> usize;
     fn bandit_usb_write(data: *const u8, len: usize);
@@ -129,19 +133,32 @@ pub fn command(nvs: &std::sync::Mutex<EspNvs<NvsDefault>>, arg: &str) {
     }
 }
 
-/// Tells `remote` when a computer configures the device or lets it go.
+/// Tells `remote` when a computer starts using the device (`in_use`) or stops: unplugged, or
+/// asleep. The computer the dongle started on isn't a host (HOT_PLUG) until it's plugged in again.
 pub fn watch(remote: Remote) {
     if !on() { return; }
     let started = Instant::now();
     let spawned = crate::memory::spawn(c"usb", 3072, move || {
-        let mut was = false;
+        let poll = Duration::from_millis(250);
+        let (mut reading, mut since) = (false, Instant::now());
+        // The host's state as last told, the plug (mount number) it was told for, and the one
+        // the dongle started on.
+        let (mut host, mut told, mut home) = (false, None, None);
         loop {
-            let now = unsafe { bandit_usb_mounted() };
-            if now != was {
-                was = now;
-                remote.usb_changed(now, started.elapsed() > HOT_PLUG);
+            let (now, mount) = unsafe { (bandit_usb_in_use(), bandit_usb_mounts()) };
+            if now != reading { (reading, since) = (now, Instant::now()); }
+            std::thread::sleep(poll);
+            if since.elapsed() < STEADY { continue; }
+            if now && home.is_none() && started.elapsed() < HOT_PLUG {
+                home = Some(mount);
+                info!("USB: the computer the dongle started on has the port (power, the console): not a host until it's plugged in again");
             }
-            std::thread::sleep(Duration::from_millis(250));
+            let wanted = now && home != Some(mount);
+            if wanted != host {
+                host = wanted;
+                remote.usb_changed(wanted, told != Some(mount));
+                if wanted { told = Some(mount); }
+            }
         }
     });
     if let Err(error) = spawned { warn!("USB: watch thread: {error}"); }

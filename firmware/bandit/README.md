@@ -150,8 +150,10 @@ the media volume keys); switch each TV to its own once. A Roku TCL takes no Blue
 `usb device` (CONTROL.md) makes the USB-C port a USB device called **Bandit**: a keyboard, mouse
 and media keys (the computer report map, the same reports as over Bluetooth) and a serial console
 (the same commands and logs). Plug it into anyone's computer, or a TV's USB port, and it's one more
-host, handle 256, with nothing to pair: plugged in more than 20 s after the dongle started, it
-gets the gestures at once (at boot, as on a computer it lives on, it doesn't). It's a computer
+host, handle 256, with nothing to pair, which gets the gestures at once. It's a host only while a
+computer is using the port: unplugged, on a charger or with the computer asleep it's off the host
+list and out of `host:next`'s ring. The computer the dongle starts on (one it lives on, like kiwi:
+power and the console) isn't a host either, until the cable is plugged in again. It's a computer
 (⌘ shortcuts) until told otherwise (`kind 256 windows`), and remembered like a paired one.
 
 The port is one or the other: the device replaces the chip's USB-serial, and espflash needs that.
