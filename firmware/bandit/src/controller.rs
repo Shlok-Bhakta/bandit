@@ -832,6 +832,10 @@ impl<'a> Controller<'a> {
             }
             // A pointer profile: a pinch's turn moves the pointer (`point`), not the dial.
             Event::DialTurn(_) if self.menu.is_some() || active.as_ref().is_some_and(Active::points) => {}
+            // Motion streams in a pinch for flicks too (`host:next` is everywhere): with no dial
+            // bound, a turn is nothing, not a turned index.hold (the menu) or a pinch kept from flicking.
+            Event::DialTurn(_) if !crate::games::playing()
+                && !active.as_ref().is_some_and(|a| a.action(Gesture::DialCw).is_some() || a.action(Gesture::DialCcw).is_some()) => {}
             Event::DialTurn(delta) => {
                 // kinesis: on the left wrist the gyro-derived rotation is reversed.
                 let delta = if hand == Some(Hand::Left) { -delta } else { delta };
