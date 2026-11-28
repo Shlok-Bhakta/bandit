@@ -53,6 +53,23 @@ struct State {
     overflowed: bool,
     rx_bytes: usize,
     rx_sdus: usize,
+    /// When the oldest SDU in `rx` came (esp_timer, µs).
+    rx_since: i64,
+}
+
+/// The band's task, waiting in `Channel::changed`: woken when an SDU comes or a send can go on.
+static WAITING: Mutex<Option<std::task::Waker>> = Mutex::new(None);
+/// When the oldest SDU of the batch last taken came (µs): how long ago the band said what's being acted on.
+/// (The low 32 bits: no 64-bit atomics here. It wraps every 71 minutes.)
+static TAKEN_SINCE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn wake() {
+    if let Some(waker) = WAITING.lock().unwrap().take() { waker.wake(); }
+}
+
+/// Microseconds since the band's packet now being handled arrived (the oldest of its batch).
+pub fn since_packet() -> u32 {
+    (unsafe { sys::esp_timer_get_time() } as u32).wrapping_sub(TAKEN_SINCE.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
@@ -65,6 +82,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     overflowed: false,
     rx_bytes: 0,
     rx_sdus: 0,
+    rx_since: 0,
 });
 
 fn pool() -> *mut Pool {
@@ -122,7 +140,12 @@ extern "C" fn on_event(event: *mut sys::ble_l2cap_event, _arg: *mut c_void) -> i
             }
             state.connect_status = Some(connect.status);
         }
-        sys::BLE_L2CAP_EVENT_COC_DISCONNECTED => state.chan = 0,
+        sys::BLE_L2CAP_EVENT_COC_DISCONNECTED => {
+            state.chan = 0;
+            drop(state);
+            wake();
+            return 0;
+        }
         sys::BLE_L2CAP_EVENT_COC_DATA_RECEIVED => {
             let receive = unsafe { event.__bindgen_anon_1.receive };
             if !receive.sdu_rx.is_null() {
@@ -142,16 +165,23 @@ extern "C" fn on_event(event: *mut sys::ble_l2cap_event, _arg: *mut c_void) -> i
                 state.rx_sdus += 1;
                 state.rx_queued += length;
                 state.rx_peak = state.rx_peak.max(state.rx_queued);
+                if state.rx.is_empty() { state.rx_since = unsafe { sys::esp_timer_get_time() }; }
                 state.rx.push_back(data);
             }
             drop(state);
+            wake();
             let next = get_mbuf();
             if !next.is_null() {
                 unsafe { sys::ble_l2cap_recv_ready(receive.chan, next) };
             }
             return 0;
         }
-        sys::BLE_L2CAP_EVENT_COC_TX_UNSTALLED => state.stalled = false,
+        sys::BLE_L2CAP_EVENT_COC_TX_UNSTALLED => {
+            state.stalled = false;
+            drop(state);
+            wake();
+            return 0;
+        }
         _ => {}
     }
     0
@@ -194,7 +224,62 @@ impl Channel {
     pub fn take(&self) -> VecDeque<Vec<u8>> {
         let mut state = STATE.lock().unwrap();
         state.rx_queued = 0;
+        if !state.rx.is_empty() { TAKEN_SINCE.store(state.rx_since as u32, std::sync::atomic::Ordering::Relaxed); }
         std::mem::take(&mut state.rx)
+    }
+
+    /// Until an SDU is waiting, a stalled send can go on or the channel closes, or `limit` passed.
+    pub async fn changed(&self, limit: Duration) {
+        let mut timer = std::pin::pin!(embassy_time::Timer::after(embassy_time::Duration::from_micros(limit.as_micros() as u64)));
+        let stalled = STATE.lock().unwrap().stalled;
+        std::future::poll_fn(|context| {
+            // The waker first: an SDU that comes between the two is seen by one or the other.
+            *WAITING.lock().unwrap() = Some(context.waker().clone());
+            let state = STATE.lock().unwrap();
+            if !state.rx.is_empty() || state.chan == 0 || state.stalled != stalled { return std::task::Poll::Ready(()); }
+            drop(state);
+            std::future::Future::poll(timer.as_mut(), context)
+        }).await;
+    }
+
+    /// The most one SDU carries to the band.
+    pub fn sdu_limit(&self) -> usize {
+        let mut info = sys::ble_l2cap_chan_info::default();
+        let chan = self.chan();
+        if !chan.is_null() { unsafe { sys::ble_l2cap_get_chan_info(chan, &mut info) }; }
+        (info.peer_l2cap_mtu as usize).clamp(23, 512)
+    }
+
+    /// Sends one SDU (`sdu_limit` at most) unless the one before is still going out: false then,
+    /// to try again once `changed` says so. Never waits, unlike `send`: the session's loop goes
+    /// on reading what the band sends meanwhile.
+    pub fn try_send(&self, sdu: &[u8]) -> anyhow::Result<bool> {
+        let chan = self.chan();
+        anyhow::ensure!(!chan.is_null(), "L2CAP channel is closed");
+        if STATE.lock().unwrap().stalled { return Ok(false); }
+        let om = get_mbuf();
+        anyhow::ensure!(!om.is_null(), "no transmit buffer available");
+        let rc = unsafe { sys::os_mbuf_append(om, sdu.as_ptr() as *const c_void, sdu.len() as u16) };
+        if rc != 0 {
+            unsafe { sys::os_mbuf_free_chain(om) };
+            anyhow::bail!("os_mbuf_append failed: {rc}");
+        }
+        match unsafe { sys::ble_l2cap_send(chan, om) } as u32 {
+            0 => Ok(true),
+            // Taken, and going out as the band's credits allow.
+            sys::BLE_HS_ESTALLED => {
+                STATE.lock().unwrap().stalled = true;
+                Ok(true)
+            }
+            sys::BLE_HS_EBUSY => {
+                unsafe { sys::os_mbuf_free_chain(om) };
+                Ok(false)
+            }
+            rc => {
+                unsafe { sys::os_mbuf_free_chain(om) };
+                anyhow::bail!("ble_l2cap_send failed: {rc}");
+            }
+        }
     }
 
     /// The most bytes that waited to be read since the last call.

@@ -151,6 +151,10 @@ pub fn spawn_bench(remote: Remote) {
             Err(error) => warn!("BENCH failed: {error}"),
         }
         info!("BENCH: swipes: {}", swipe_bench());
+        // What a line costs the task that logs it (a gesture's lines come before its key).
+        let started = Instant::now();
+        for line in 1..=20 { info!("BENCH: log line {line} of 20, about as long as a gesture's own line in the log"); }
+        info!("BENCH: {} us a log line", started.elapsed().as_micros() / 20);
     });
     if let Err(error) = spawned { warn!("Couldn't start the bench: {error}"); }
 }
@@ -692,17 +696,28 @@ async fn stream_session(channel: &coc::Channel, identity: &EnrollmentIdentity, r
     let mut reports = 0u32;
     // The most events one SDU made, and its size, since the last report.
     let mut burst = (0usize, 0usize);
-    let mut slowest = Duration::ZERO;
+    // The longest round since the last report, and where its time went (ms).
+    let mut slowest = (Duration::ZERO, String::new());
     // Time the loop spends working (not waiting for the band) since the last report: its CPU load.
     let mut busy = Duration::ZERO;
+    // SDUs for the band that wait for the one before to go out (`Channel::try_send`), and since when.
+    let mut backlog: std::collections::VecDeque<Vec<u8>> = Default::default();
+    let mut held_up: Option<Instant> = None;
+    // PROBE: rounds that waited and got packets, and those of them woken before the 5 ms were up.
+    let mut woken = (0u32, 0u32);
     loop {
         let round = Instant::now();
         let mut outgoing = Vec::new();
-        let received = channel.take();
+        let mut received = channel.take();
         if received.is_empty() {
-            embassy_time::Timer::after(embassy_time::Duration::from_millis(5)).await;
+            // At once when the band sends (a gesture waited out the rest of 5 ms before 0.26.9),
+            // and every 5 ms for what runs on time (holds, haptics, the link's checks).
+            channel.changed(Duration::from_millis(5)).await;
+            received = channel.take();
+            if !received.is_empty() { woken.0 += 1; if round.elapsed() < Duration::from_micros(4800) { woken.1 += 1; } }
         }
         let working = Instant::now();
+        let _log = control::DeferLog::start();
         for sdu in received {
             last_traffic = now();
             let feeding = Instant::now();
@@ -762,13 +777,16 @@ async fn stream_session(channel: &coc::Channel, identity: &EnrollmentIdentity, r
                     info!("band link: update {}: now {}", if status == 0 { "done".to_string() } else { format!("failed ({status})") }, link_params(conn_handle)),
             }
         }
+        let fed = working.elapsed();
         let hand = session.hand();
         for event in session.tick(now()) { controller.event(event, now(), hand); }
         session.set_describe_gestures(control::lab_on());
         for line in session.take_diagnostics() {
             if line.starts_with("LAB ") { info!("{line}"); } else { info!("band-core: {line}"); }
         }
+        let ticked = working.elapsed();
         outgoing.extend(controller.poll(session, now()));
+        let polled = working.elapsed();
         if session.streams_enabled() && now() >= next_battery {
             next_battery = now() + control::battery_every();
             outgoing.extend(session.query_battery_status(now())?);
@@ -792,8 +810,20 @@ async fn stream_session(channel: &coc::Channel, identity: &EnrollmentIdentity, r
         if now() - last_traffic > QUIET_LOST {
             anyhow::bail!("no traffic from the band for {QUIET_LOST} s (status queries unanswered)");
         }
-        if !outgoing.is_empty() { channel.send(&outgoing)?; }
-        slowest = slowest.max(round.elapsed());
+        // Sent without waiting for the band to take each (its link skips events while it's quiet:
+        // up to 75 ms an SDU): what it sends meanwhile is read in the next round, not after.
+        if !outgoing.is_empty() { backlog.extend(outgoing.chunks(channel.sdu_limit()).map(<[u8]>::to_vec)); }
+        while let Some(sdu) = backlog.front() {
+            if !channel.try_send(sdu)? { break; }
+            backlog.pop_front();
+        }
+        held_up = if backlog.is_empty() { None } else { held_up.or(Some(Instant::now())) };
+        anyhow::ensure!(held_up.is_none_or(|since| since.elapsed() < Duration::from_secs(2)), "L2CAP transmit stalled");
+        if round.elapsed() > slowest.0 {
+            let ms = |d: Duration| d.as_secs_f32() * 1000.0;
+            slowest = (round.elapsed(), format!("waiting {:.1}, the band's packets {:.1}, the session {:.1}, the controller {:.1}, sending {:.1}",
+                                                 ms(working - round), ms(fed), ms(ticked - fed), ms(polled - ticked), ms(working.elapsed() - polled)));
+        }
         busy += working.elapsed();
         if session.streams_enabled() && now() - last_report >= 30.0 {
             last_report = now();
@@ -807,12 +837,12 @@ async fn stream_session(channel: &coc::Channel, identity: &EnrollmentIdentity, r
                 info!("memory: stack unused {}", memory::stacks());
             }
             reports += 1;
-            info!("streaming: {} packets ({sdus} SDUs, {bytes} B, at most {} events from one of {} B, {} B waiting, {} ms a round, busy {} ms), {} gyro, {} orientation, {} gestures, motion {}, writing {}, hand {:?}, link {}",
-                  session.authenticated_packets(), burst.0, burst.1, channel.take_peak(), slowest.as_millis(), busy.as_millis(), controller.motion, controller.orientations, controller.gestures,
+            info!("streaming: {} packets ({sdus} SDUs, {bytes} B, at most {} events from one of {} B, {} B waiting, {} ms a round ({}), woken early {} of {}, busy {} ms), {} gyro, {} orientation, {} gestures, motion {}, writing {}, hand {:?}, link {}",
+                  session.authenticated_packets(), burst.0, burst.1, channel.take_peak(), slowest.0.as_millis(), slowest.1, woken.1, woken.0, busy.as_millis(), controller.motion, controller.orientations, controller.gestures,
                   if session.motion_on() { "on" } else { "off" }, if session.band_writing() { "on" } else { "off" }, session.hand(),
                   link_params(conn_handle));
             burst = (0, 0);
-            slowest = Duration::ZERO;
+            slowest = (Duration::ZERO, String::new());
             busy = Duration::ZERO;
         }
     }
@@ -820,6 +850,10 @@ async fn stream_session(channel: &coc::Channel, identity: &EnrollmentIdentity, r
 
 fn main() -> anyhow::Result<()> {
     esp_idf_svc::sys::link_patches();
+    // The band's session runs here: above the other threads (5: the control service, the consoles,
+    // commands; the screen's 1, which this task had too), below Bluetooth's own, so a gesture is
+    // never behind a status refresh or a redraw.
+    unsafe { esp_idf_svc::sys::vTaskPrioritySet(std::ptr::null_mut(), 6) };
     control::init_logging();
     control::init_uart();
     info!("bandit v{} (band-core 4b59393 vendored, own L2CAP layer): several hosts, slides, Teams, control service, OTA",

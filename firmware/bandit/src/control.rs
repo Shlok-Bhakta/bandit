@@ -421,16 +421,23 @@ static RING: std::sync::Mutex<Ring> = std::sync::Mutex::new(Ring {
 
 struct Tee;
 
-static ESP: esp_idf_svc::log::EspLogger = esp_idf_svc::log::EspIdfLogger::new(esp_idf_svc::log::EspIdfLogFilter::new());
 
 impl log::Log for Tee {
     fn enabled(&self, metadata: &log::Metadata) -> bool { metadata.level() <= log::Level::Info }
 
     fn log(&self, record: &log::Record) {
         if !self.enabled(record.metadata()) { return; }
-        // The USB device's console has the port the chip's USB-serial (stdout) had.
-        if crate::usb::on() { crate::usb::write(esp_line(record).as_bytes()) } else { ESP.log(record) }
-        if let Some(uart) = UART.get() { uart_line(uart, record); }
+        let line = esp_line(record);
+        // The band's task, while it handles what the band sent: its lines reach the consoles once
+        // the keys are out (`DeferLog`). A warning goes at once, after what waited.
+        let band = BAND_TASK.load(Ordering::Relaxed);
+        if band != 0 && band == unsafe { esp_idf_svc::sys::xTaskGetCurrentTaskHandle() } as usize {
+            let mut waiting = DEFERRED.lock().unwrap();
+            waiting.push(line);
+            if record.level() <= log::Level::Warn || waiting.len() >= DEFER_LINES { console_lines(&mut waiting); }
+        } else {
+            console(&line);
+        }
         let level = match record.level() { log::Level::Error => "E", log::Level::Warn => "W", _ => "I" };
         let uptime = unsafe { esp_idf_svc::sys::esp_timer_get_time() } / 1000;
         let mut line = format!("{}.{:03} {level} {}", uptime / 1000, uptime % 1000, record.args());
@@ -473,9 +480,46 @@ pub fn init_uart() {
 
 pub fn uart() -> Option<&'static esp_idf_svc::hal::uart::UartDriver<'static>> { UART.get() }
 
+/// The band's task (its handle) while its lines wait, else 0.
+static BAND_TASK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static DEFERRED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// More lines than this waiting go out at once (the gesture lab logs every band message).
+const DEFER_LINES: usize = 24;
+
+/// While it lives, what the calling task logs reaches the consoles (USB, the EXT header) when it's
+/// dropped, not line by line: a line took 0.45 ms (0.26.9's `bench`), and a gesture logs three or
+/// four before its key is sent. The app's log (the ring) gets each line as it's logged, stamped then.
+pub struct DeferLog;
+
+impl DeferLog {
+    pub fn start() -> Self {
+        BAND_TASK.store(unsafe { esp_idf_svc::sys::xTaskGetCurrentTaskHandle() } as usize, Ordering::Relaxed);
+        DeferLog
+    }
+}
+
+impl Drop for DeferLog {
+    fn drop(&mut self) {
+        BAND_TASK.store(0, Ordering::Relaxed);
+        console_lines(&mut DEFERRED.lock().unwrap());
+    }
+}
+
+fn console_lines(lines: &mut Vec<String>) {
+    for line in lines.drain(..) { console(&line); }
+}
+
+/// One line (as `esp_line` makes it) to the USB console, or the chip's USB-serial when the port is
+/// that, and to the EXT header's port.
+fn console(line: &str) {
+    use std::io::Write;
+    // The USB device's console has the port the chip's USB-serial (stdout) had.
+    if crate::usb::on() { crate::usb::write(line.as_bytes()) } else { let _ = std::io::stdout().write_all(line.as_bytes()); }
+    if let Some(uart) = UART.get() { uart_line(uart, line); }
+}
+
 /// A log line out of the back header's port, or dropped (and counted) if its buffer hasn't room.
-fn uart_line(uart: &esp_idf_svc::hal::uart::UartDriver<'static>, record: &log::Record) {
-    let line = esp_line(record);
+fn uart_line(uart: &esp_idf_svc::hal::uart::UartDriver<'static>, line: &str) {
     let mut free = 0usize;
     unsafe { esp_idf_svc::sys::uart_get_tx_buffer_free_size(uart.port(), &mut free) };
     if free < line.len() {

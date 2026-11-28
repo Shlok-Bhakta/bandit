@@ -1224,9 +1224,13 @@ impl Remote {
             }
         };
         let sent = self.notify(report, &press, handle);
+        // From the band's packet arriving to the report handed to Bluetooth (or USB), when this is
+        // a gesture's doing (not a command's or a key's long after).
+        let after = crate::coc::since_packet();
         esp_idf_svc::hal::delay::FreeRtos::delay_ms(15);
         let _ = self.notify(report, &release, handle);
         match sent {
+            Ok(()) if after < 100_000 => info!("{action:?} sent to {name} ({:.1} ms after the band's packet)", after as f32 / 1000.0),
             Ok(()) => info!("{action:?} sent to {name}"),
             Err(error) => warn!("{action:?} to {name} failed: {error:?} (not subscribed: re-pair it if this persists)"),
         }
