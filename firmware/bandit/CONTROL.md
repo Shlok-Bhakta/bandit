@@ -3,7 +3,9 @@
 The dongle ("Bandit") is a Bluetooth HID device for one or more hosts (an iPhone, a
 laptop) and also exposes a private **control service** for the Bandit app: status,
 logs, routing, and firmware updates. Every control characteristic requires an encrypted
-(bonded) link, so only a paired host can use it. Firmware packages are additionally signed
+(bonded) link, so only a paired host can use it; since 0.26.8 commands and update writes are also
+ignored, and the log isn't sent, unless the connection is one of the dongle's hosts (subscribing
+to a notification needs no encryption). Firmware packages are additionally signed
 (ECDSA P-256); the dongle refuses unsigned or altered ones.
 
 The control service UUID is in the dongle's scan response, so the app can find the dongle by

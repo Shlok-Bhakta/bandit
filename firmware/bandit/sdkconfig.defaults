@@ -9,9 +9,9 @@ CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
 # everything is: QIO at 80 MHz (`make flash` passes 80 MHz; espflash's default was 40) made the
 # band's packets 5x faster than DIO at 40 (0.15.2's `bench`). The bootloader switches to QIO.
 CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
-# The data cache stays 32 KB. IDF's 16 KB option makes the rest heap through the cache (at
-# 0x3C000000). 0.23.4 had it and crashed in serial updates, but that was std's channel
-# realigning the stack (src/queue.rs), not the cache; the option wasn't tried again.
+# A 16 KB data cache: IDF makes the other 16 KB heap (at 0x3C000000). 0.23.4 had it and crashed
+# in serial updates, but that was std's channel realigning the stack (src/queue.rs), not the cache.
+CONFIG_ESP32S3_DATA_CACHE_16KB=y
 # Full speed (the dongle is on USB power): the band session's key exchange is CPU-bound.
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
 
@@ -35,7 +35,10 @@ CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=256
 # credits couldn't be sent (rc=6), it stopped, and the session dropped. Speed and links before RAM.
 CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT=48
 CONFIG_BT_NIMBLE_MSYS_1_BLOCK_SIZE=320
-CONFIG_BT_NIMBLE_MSYS_2_BLOCK_COUNT=24
+# No second pool: with both pools' blocks 320 B, NimBLE takes every buffer from the first that
+# fits, msys_1, and never falls back (os_msys_get). msys_2's 24 blocks (7.7 KB) were never touched
+# (`memory: pools`: min free 24 of 24 through 0.26).
+CONFIG_BT_NIMBLE_MSYS_2_BLOCK_COUNT=0
 CONFIG_BT_NIMBLE_TRANSPORT_EVT_COUNT=30
 CONFIG_BT_NIMBLE_TRANSPORT_ACL_FROM_LL_COUNT=24
 

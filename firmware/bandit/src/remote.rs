@@ -78,6 +78,21 @@ impl Report {
 }
 
 const PAIRING_WINDOW: Duration = Duration::from_secs(120);
+/// A connection that hasn't become a host (encrypted and accepted) this long after connecting is
+/// dropped while pairing is closed: a known host encrypts within a second or two, and anything
+/// else only holds one of the `MAX_HOSTS` links.
+const STRANGER_LIMIT: Duration = Duration::from_secs(30);
+/// A new pairing's key must be full length: a peer may ask for as few as 7 bytes, which can be searched.
+const KEY_BYTES: u32 = 16;
+
+/// Whether the dongle was powered up or reset by hand, not restarted by itself (an update, a
+/// crash, a watchdog, `reboot`): only then is a pairing window open from the start.
+fn powered_up() -> bool {
+    use esp_idf_svc::sys::*;
+    #[allow(non_upper_case_globals)]
+    !matches!(unsafe { esp_reset_reason() }, esp_reset_reason_t_ESP_RST_SW | esp_reset_reason_t_ESP_RST_PANIC | esp_reset_reason_t_ESP_RST_INT_WDT
+              | esp_reset_reason_t_ESP_RST_TASK_WDT | esp_reset_reason_t_ESP_RST_WDT | esp_reset_reason_t_ESP_RST_BROWNOUT)
+}
 /// Hosts that can be connected at once (the band is a separate, client-side link).
 const MAX_HOSTS: usize = 5;
 
@@ -241,6 +256,8 @@ struct Host {
     name: String,
     /// Encrypted and accepted: gestures may go here.
     ready: bool,
+    /// When it connected (`drop_strangers`).
+    since: Instant,
     /// Its active profile's id: what it resolves to is looked up in whichever set is current
     /// (`State::effective`), so a new set never pairs an old index with a different profile.
     profile: String,
@@ -462,10 +479,11 @@ impl Remote {
         };
         let remote = Remote(Arc::new(Inner {
             keyboard, consumer, telephony, battery, mouse, mouse_settings: std::sync::Mutex::new(mouse_settings),
-            // Plugging the dongle in (into the laptop, usually) opens a window for pairing a computer.
+            // Plugging the dongle in (into the laptop, usually) opens a window for pairing a computer;
+            // restarting by itself doesn't (anyone near could pair with a dongle that just crashed or updated).
             state: std::sync::Mutex::new(State {
                 hosts: Vec::new(), known, active: None, preferred, legacy_mode,
-                pairing: Some((Kind::Mac, Instant::now())), switched: None, profile_switched: None, patterns: Default::default(), alerts: Default::default(), generation: 0, held: None,
+                pairing: powered_up().then(|| (Kind::Mac, Instant::now())), switched: None, profile_switched: None, patterns: Default::default(), alerts: Default::default(), generation: 0, held: None,
                 unreadable,
             }),
             nvs: std::sync::Mutex::new(nvs),
@@ -534,7 +552,7 @@ impl Remote {
         };
         info!("HOST: {} connected ({:?}, handle {})", name, desc.address(), desc.conn_handle());
         state.hosts.retain(|host| host.handle != desc.conn_handle());
-        state.hosts.push(Host { handle: desc.conn_handle(), addr: None, kind, name, ready: false, profile: String::new(), home: None, stack: Vec::new(), app: None });
+        state.hosts.push(Host { handle: desc.conn_handle(), addr: None, kind, name, ready: false, since: Instant::now(), profile: String::new(), home: None, stack: Vec::new(), app: None });
     }
 
     fn disconnected(&self, desc: &BLEConnDesc, reason: Result<(), esp32_nimble::BLEError>) {
@@ -565,7 +583,7 @@ impl Remote {
     fn authenticated(&self, server: &mut esp32_nimble::BLEServer, desc: &BLEConnDesc, result: Result<(), esp32_nimble::BLEError>) {
         let mut rssi = 0i8;
         let rssi = (unsafe { esp_idf_svc::sys::ble_gap_conn_rssi(desc.conn_handle(), &mut rssi) } == 0).then_some(rssi);
-        info!("HOST: pairing {result:?} (bonded {}, encrypted {}, rssi {})", desc.bonded(), desc.encrypted(),
+        info!("HOST: pairing {result:?} (bonded {}, encrypted {}, key {} B, rssi {})", desc.bonded(), desc.encrypted(), desc.sec_key_size(),
               rssi.map_or("?".into(), |rssi| format!("{rssi} dBm")));
         if result.is_err() || !desc.encrypted() { return; }
         let addr = desc.id_address().as_le_bytes();
@@ -582,7 +600,7 @@ impl Remote {
                 warn!("HOSTS: {} is bonded but the saved hosts can't be read; keeping it as a {} for now", addr_hex(addr), kind.word());
                 (kind, kind.label().to_string())
             }
-            None if window.is_some() || state.known.is_empty() => {
+            None if (window.is_some() || state.known.is_empty()) && desc.sec_key_size() >= KEY_BYTES => {
                 let kind = window.unwrap_or(Kind::Phone);
                 let count = state.known.iter().filter(|known| known.kind == kind).count();
                 let name = if count == 0 { kind.label().to_string() } else { format!("{} {}", kind.label(), count + 1) };
@@ -592,7 +610,11 @@ impl Remote {
                 (kind, name)
             }
             None => {
-                warn!("HOSTS: {} tried to pair while pairing is closed; refusing it (open a window: the app, `pair computer`, or hold BOOT 2 s)", addr_hex(addr));
+                if window.is_some() || state.known.is_empty() {
+                    warn!("HOSTS: {} paired with a {}-byte key, not {KEY_BYTES}; refusing it", addr_hex(addr), desc.sec_key_size());
+                } else {
+                    warn!("HOSTS: {} tried to pair while pairing is closed; refusing it (open a window: the app, `pair computer`, or hold BOOT 2 s)", addr_hex(addr));
+                }
                 drop(state);
                 let _ = server.disconnect(handle);
                 let _ = BLEDevice::take().delete_bond(&BLEAddress::from_le_bytes(addr, desc.id_address().addr_type()));
@@ -642,7 +664,7 @@ impl Remote {
         let profile = set.profiles[state.profile_for(&set, Some(addr), kind)].id.clone();
         info!("HOST: {name} plugged in over USB ({})", kind.word());
         state.hosts.retain(|host| host.handle != crate::usb::HANDLE);
-        state.hosts.push(Host { handle: crate::usb::HANDLE, addr: Some(addr), kind, name, ready: true, profile, home: None, stack: Vec::new(), app: None });
+        state.hosts.push(Host { handle: crate::usb::HANDLE, addr: Some(addr), kind, name, ready: true, since: Instant::now(), profile, home: None, stack: Vec::new(), app: None });
         if plugged || state.preferred == Some(addr) || state.active.is_none() {
             state.activate(crate::usb::HANDLE);
         }
@@ -702,6 +724,29 @@ impl Remote {
             asked.retain(|(h, _)| *h != handle);
             asked.push((handle, Instant::now()));
             request_fast_link(handle);
+        }
+    }
+
+    /// Whether `handle` is a host (encrypted and accepted): the control service takes writes from,
+    /// and sends the log to, nothing else. Encryption alone isn't enough: a device that pairs while
+    /// pairing is closed is encrypted until its disconnection goes through.
+    pub fn accepted(&self, handle: u16) -> bool {
+        self.0.state.lock().unwrap().hosts.iter().any(|host| host.handle == handle && host.ready)
+    }
+
+    /// Disconnects what connected `STRANGER_LIMIT` ago and still isn't a host, while pairing is
+    /// closed (with no host known yet, or a window open, a new device may be mid-pairing).
+    pub fn drop_strangers(&self) {
+        let strangers: Vec<u16> = {
+            let mut state = self.0.state.lock().unwrap();
+            if state.known.is_empty() || state.unreadable || state.window().is_some() { return; }
+            state.hosts.iter().filter(|host| !host.ready && host.since.elapsed() >= STRANGER_LIMIT).map(|host| host.handle).collect()
+        };
+        for handle in strangers {
+            warn!("HOST: host {handle} connected {} s ago and never encrypted the link; disconnecting it", STRANGER_LIMIT.as_secs());
+            // Once only (it's gone from the list when the disconnection arrives; not again if that takes a while).
+            if let Some(host) = self.0.state.lock().unwrap().hosts.iter_mut().find(|host| host.handle == handle) { host.since = Instant::now(); }
+            let _ = BLEDevice::take().get_server().disconnect(handle);
         }
     }
 

@@ -1,5 +1,7 @@
 //! The private control service for the Bandit app (CONTROL.md): status, text commands,
-//! the log, and firmware updates. Every characteristic needs an encrypted (bonded) link.
+//! the log, and firmware updates. Every characteristic needs an encrypted (bonded) link, and
+//! commands, updates and the log a host besides (`Remote::accepted`): NimBLE lets anyone connected
+//! subscribe, and a device refused for pairing outside a window is encrypted until it's gone.
 
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering};
 use std::sync::Arc;
@@ -517,6 +519,9 @@ pub struct Control {
 
 /// The connection of the app that last said `hello`: the status's `you`.
 static APP_HANDLE: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+/// The connections subscribed to the log. Subscribing needs no encryption (NimBLE takes the
+/// write from anyone connected), so each piece goes only to those of them that are hosts.
+static LOG_READERS: std::sync::Mutex<Vec<u16>> = std::sync::Mutex::new(Vec::new());
 
 impl Control {
     /// Registers the service; call before advertising starts (the GATT table is built then).
@@ -544,6 +549,7 @@ impl Control {
         command.lock().on_write(move |args| {
             let text = String::from_utf8_lossy(args.recv_data()).trim().to_string();
             let handle = args.desc().conn_handle();
+            if !commander.accepted(handle) { return warn!("CONTROL: a command from {handle}, which isn't a host: ignored"); }
             // A profile upload's steps must run in the order they were written: one worker.
             if let Some(rest) = text.strip_prefix("profiles ") { return profiles::enqueue(rest.trim()); }
             // Commands can block briefly (NVS, a key press): run them off the Bluetooth host task,
@@ -556,7 +562,16 @@ impl Control {
         });
         let updater = Updater::start(update.clone());
         let _ = UPDATER.set(updater.clone());
-        update.lock().on_write(move |args| updater.write(args.recv_data(), args.desc().conn_handle()));
+        let accepts = remote.clone();
+        update.lock().on_write(move |args| {
+            let handle = args.desc().conn_handle();
+            if accepts.accepted(handle) { updater.write(args.recv_data(), handle) }
+        });
+        log.lock().on_subscribe(|_, desc, subscribed| {
+            let mut readers = LOG_READERS.lock().unwrap();
+            readers.retain(|handle| *handle != desc.conn_handle());
+            if !subscribed.is_empty() { readers.push(desc.conn_handle()); }
+        });
         Self { status, changed, log, remote: remote.clone() }
     }
 
@@ -580,7 +595,7 @@ impl Control {
                         info!("BOOT button held: pairing a computer");
                         self.remote.open_pairing(Some(Kind::Mac));
                     }
-                    if ticks % 8 == 0 { self.remote.keep_discoverable(); self.remote.tune_links(); }
+                    if ticks % 8 == 0 { self.remote.keep_discoverable(); self.remote.tune_links(); self.remote.drop_strangers(); }
                     if ticks % 4 == 0 {
                         let json = status_json(&self.remote, APP_HANDLE.load(Ordering::SeqCst));
                         self.status.lock().set_value(json.as_bytes());
@@ -598,7 +613,8 @@ impl Control {
                     }
                     // Up to 4 KB a tick, a piece at a time out of the ring: the backlog, then what
                     // was logged meanwhile.
-                    if self.log.lock().subscribed_count() == 0 {
+                    let readers: Vec<u16> = LOG_READERS.lock().unwrap().iter().copied().filter(|handle| self.remote.accepted(*handle)).collect();
+                    if readers.is_empty() {
                         RING.lock().unwrap().skip();
                         continue;
                     }
@@ -606,7 +622,9 @@ impl Control {
                     while sent < PENDING_BYTES {
                         let n = RING.lock().unwrap().next_piece(&mut piece);
                         if n == 0 { break; }
-                        self.log.lock().set_value(&piece[..n]).notify();
+                        let log = self.log.lock();
+                        for handle in &readers { let _ = log.notify_with(&piece[..n], *handle); }
+                        drop(log);
                         sent += n;
                         std::thread::sleep(Duration::from_millis(8));
                     }
