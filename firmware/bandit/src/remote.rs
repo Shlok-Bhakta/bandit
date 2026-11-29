@@ -119,6 +119,19 @@ fn request_fast_link(handle: u16) {
 /// When each computer's link was last asked to be fast (`Remote::tune_links`).
 static LINK_ASKED: std::sync::Mutex<Vec<(u16, Instant)>> = std::sync::Mutex::new(Vec::new());
 
+/// What the dongle says it is (GAP's appearance, in the advertisement and the characteristic):
+/// a generic HID device, and a keyboard while a TV's pairing window is open. A Samsung TV (Tizen
+/// 10) lists "audio, keyboard, mouse or gamepad" and didn't list a generic HID device.
+const GENERIC_HID: u16 = 0x03C0;
+const KEYBOARD: u16 = 0x03C1;
+static APPEARANCE: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(GENERIC_HID);
+
+fn advertisement(appearance: u16) -> BLEAdvertisementData {
+    let mut data = BLEAdvertisementData::new();
+    data.name(NAME).appearance(appearance).add_service_uuid(BleUuid::Uuid16(0x1812));
+    data
+}
+
 /// Since when no host has been connected, and whether advertising runs at the fast interval.
 static ALONE: std::sync::Mutex<(Option<Instant>, bool)> = std::sync::Mutex::new((None, true));
 /// Set while the band's link is being made: a host connecting at the same moment makes it fail
@@ -518,12 +531,7 @@ impl Remote {
         // NimBLE's default ("nimble") until 0.19.
         if let Err(error) = BLEDevice::set_device_name(NAME) { warn!("HOST side: couldn't set the device name: {error:?}"); }
         let advertising = device.get_advertising();
-        advertising.lock().scan_response(true).set_data(
-            BLEAdvertisementData::new()
-                .name(NAME)
-                .appearance(0x03C0) // generic HID
-                .add_service_uuid(BleUuid::Uuid16(0x1812)),
-        )?;
+        advertising.lock().scan_response(true).set_data(&mut advertisement(GENERIC_HID))?;
         let BleUuid::Uuid128(bytes) = control else { anyhow::bail!("the control service needs a 128-bit UUID") };
         let mut response = vec![17u8, 0x07];
         response.extend_from_slice(&bytes);
@@ -754,10 +762,12 @@ impl Remote {
         if HELD.load(std::sync::atomic::Ordering::SeqCst) { return; }
         let server = BLEDevice::take().get_server();
         let connected = server.connected_count();
+        let window = self.0.state.lock().unwrap().window();
         let fast = {
             let mut alone = ALONE.lock().unwrap();
             alone.0 = if connected > 0 { None } else { alone.0.or_else(|| Some(Instant::now())) };
-            let fast = alone.0.is_some_and(|since| since.elapsed() < FAST_ADVERTISING);
+            // (fast while a pairing window is open too: a TV's scan is short)
+            let fast = window.is_some() || alone.0.is_some_and(|since| since.elapsed() < FAST_ADVERTISING);
             let changed = fast != alone.1;
             alone.1 = fast;
             changed.then_some(fast)
@@ -771,6 +781,15 @@ impl Remote {
             let (min, max) = if fast { FAST_INTERVAL } else { SLOW_INTERVAL };
             if advertising.is_advertising() { let _ = advertising.stop(); }
             advertising.min_interval(min).max_interval(max);
+        }
+        let appearance = if window == Some(Kind::Tv) { KEYBOARD } else { GENERIC_HID };
+        if APPEARANCE.swap(appearance, std::sync::atomic::Ordering::SeqCst) != appearance {
+            if advertising.is_advertising() { let _ = advertising.stop(); }
+            unsafe { esp_idf_svc::sys::ble_svc_gap_device_appearance_set(appearance) };
+            match advertising.set_data(&mut advertisement(appearance)) {
+                Ok(()) => info!("HOST side: advertising as a {}", if appearance == KEYBOARD { "keyboard (a TV's pairing window is open)" } else { "generic HID device" }),
+                Err(error) => warn!("HOST side: couldn't change the advertisement: {error:?}"),
+            }
         }
         if !advertising.is_advertising() {
             if let Err(error) = advertising.start() { warn!("HOST side: couldn't restart advertising: {error:?}") }
