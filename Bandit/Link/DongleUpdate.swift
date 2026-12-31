@@ -103,7 +103,7 @@ final class DongleUpdater {
 
     // MARK: release index
 
-    /// The Mac that serves releases over Tailscale (Info.plist `DongleReleasesHost`, from the
+    /// The host that serves releases over HTTPS (Info.plist `DongleReleasesHost`, from the
     /// `DONGLE_RELEASES_HOST` build setting).
     static var releasesHost: String { Bundle.main.object(forInfoDictionaryKey: "DongleReleasesHost") as? String ?? "" }
 
@@ -113,7 +113,7 @@ final class DongleUpdater {
         defer { checking = false }
         do {
             guard let index = DongleRelease.indexURL(host: Self.releasesHost) else {
-                checkError = "No release host set: put DONGLE_RELEASES_HOST (your Mac's Tailscale name) in ~/.config/bandit/build.env or Config/Local.xcconfig and rebuild the app."
+                checkError = "No release host set: put DONGLE_RELEASES_HOST (the host serving releases) in ~/.config/bandit/build.env or Config/Local.xcconfig and rebuild the app."
                 return
             }
             let data = try await Self.fetch(index)

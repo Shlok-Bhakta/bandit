@@ -451,16 +451,21 @@ while Teams is the front window.
 ## Updates without a cable
 
 The flash holds two app slots (`partitions.csv`). The app's **Dongle** screen checks
-`https://<this mac>.ts.net/dongle/latest.json` (published by `make release`, served by a
-localhost-only file server under launchd that Tailscale proxies; tailnet only) and streams the
+`https://<release host>/dongle/latest.json` (published by `make release`; the host is the app's
+`DONGLE_RELEASES_HOST` build setting) and streams the
 package over Bluetooth ([CONTROL.md](CONTROL.md)). The dongle:
 
-1. checks the package's **ECDSA P-256 signature** before writing anything (the key is on the build
-   Mac only, `~/.config/bandit/dongle-signing.key`; `dongle-pack keygen` made it, and
+1. checks the package's **ECDSA P-256 signature** before writing anything (the key is on the machine
+   that signs, in `~/.config/bandit/dongle-signing.key`; `dongle-pack keygen` made it, and
    only its public half is in `src/ota.rs`),
 2. writes the spare slot, checks the image's SHA-256 and ESP-IDF's image check, switches slots,
 3. boots the new image **on probation**: it confirms itself after 2 minutes of running; a crash or reboot
    before then makes the bootloader go back to the old slot.
+
+With `RELEASE_HOST = kiwi` in config.mk, `make release` builds here, signs there (the key never
+leaves it) and publishes to `~/Services/bandit-releases/dist`, which any HTTPS server there can
+serve as `/dongle/`. Without it, this machine signs into `../dist`, and `make serve` serves that
+from a Mac over Tailscale.
 
 Fallback without Bluetooth: each release also has a self-contained **Chrome flasher** page (Web
 Serial, esptool-js inlined, works offline). The app shares it (AirDrop it to the laptop); open it in
@@ -512,7 +517,7 @@ update, forget **Bandit** on it and pair again (in a pairing window).
 cd firmware/bandit
 make setup                # once: espup, espflash, ldproxy (or point config.mk at your toolchain)
 make help                 # all targets
-make serve                # once: serve releases to your tailnet at https://<this mac>.ts.net/dongle/
+make serve                # once: serve releases from this Mac to your tailnet (not with a RELEASE_HOST)
 make flash                # build + flash over USB (first build ~45 min: ESP-IDF + Rust std)
 make release NOTES='...'  # build, sign, publish for the app's update button
 make status               # status JSON over serial;  make log SECS=60 for the log

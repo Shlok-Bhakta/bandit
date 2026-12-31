@@ -46,6 +46,11 @@ REMOTE ?=
 REMOTE_DIR ?= bandit
 # With two boards plugged in there: which one (REMOTE_PORT=/dev/serial/by-id/usb-Espressif_…).
 REMOTE_PORT ?=
+# Releases are signed and served by this ssh host (in config.mk: RELEASE_HOST = kiwi), which has the
+# signing key and serves ~/$(RELEASE_DIR)/dist. Unset: this machine signs, into ../dist.
+RELEASE_HOST ?=
+RELEASE_DIR ?= Services/bandit-releases
+export RELEASE_HOST RELEASE_DIR
 RUN = $(if $(REMOTE_PORT),env BANDIT_PORT=$(REMOTE_PORT) )$(REMOTE_DIR)/run
 ifdef REMOTE
 # $(call tool,script.py,args): the script gets the dongle's port first, here or there.
@@ -63,8 +68,8 @@ help:
 	@echo "make remote-setup          put espflash and the tools on REMOTE (config.mk), for a dongle plugged in there"
 	@echo "make build                 build the firmware"
 	@echo "make flash                 build and flash over USB (bootloader, two-slot layout, app in ota_0; owner key and pairings kept)"
-	@echo "make release NOTES='...'   build, sign and publish to ../dist (Tailscale /dongle) for the app's update button"
-	@echo "make serve                 serve ../dist to your tailnet at /dongle (launchd + tailscale serve); serve-status checks it"
+	@echo "make release NOTES='...'   build, sign and publish (on RELEASE_HOST, or to ../dist) for the app's update button"
+	@echo "make serve                 without a RELEASE_HOST: serve ../dist from this Mac to your tailnet at /dongle; serve-status checks it"
 	@echo "make log [SECS=30]         print the dongle's log"
 	@echo "make capture               keep the port open on REMOTE and log everything to ~/bandit/logs (crash hunting; stop it before flash/log/cmd)"
 	@echo "make capture-stop          stop it; make crashes [N=40] shows the crash log's tail"

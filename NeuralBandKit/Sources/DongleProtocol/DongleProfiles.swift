@@ -1,4 +1,6 @@
+#if canImport(CryptoKit)
 import CryptoKit
+#endif
 import Foundation
 
 /// Gesture profiles (`bandit-profiles` JSON, version 1): what each band gesture does on the dongle,
