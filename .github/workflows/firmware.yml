@@ -1,0 +1,57 @@
+name: Firmware
+# The ESP32-S3 build, and its check for the stack bug behind the update crash (tools/check_stack.py).
+# Only when something that goes into it changes. The toolchain and ESP-IDF come from the cache.
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - firmware/bandit/**
+      - firmware/band-core/**
+      - firmware/bandit-games/**
+      - firmware/bandit-profiles/**
+      - firmware/swipe/**
+      - .github/workflows/firmware.yml
+      - '!**.md'
+  pull_request:
+    paths: *paths
+permissions:
+  contents: read
+concurrency:
+  group: firmware-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: firmware/bandit
+    steps:
+      - uses: actions/checkout@v4
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.rustup/toolchains/esp
+            ~/.cargo/bin/ldproxy
+            ~/.cargo/registry
+            ~/export-esp.sh
+            firmware/bandit/.embuild
+            firmware/bandit/target
+          key: firmware-${{ hashFiles('firmware/bandit/sdkconfig.defaults', 'firmware/bandit/partitions.csv', 'firmware/bandit/components/**', 'firmware/bandit/.cargo/config.toml', 'firmware/bandit/rust-toolchain.toml', 'firmware/bandit/build.rs', '.github/workflows/firmware.yml') }}-${{ hashFiles('firmware/bandit/Cargo.lock') }}
+          restore-keys: firmware-${{ hashFiles('firmware/bandit/sdkconfig.defaults', 'firmware/bandit/partitions.csv', 'firmware/bandit/components/**', 'firmware/bandit/.cargo/config.toml', 'firmware/bandit/rust-toolchain.toml', 'firmware/bandit/build.rs', '.github/workflows/firmware.yml') }}-
+      - name: Install the ESP toolchain
+        if: steps.cache.outputs.cache-matched-key == ''
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          curl -fsSL -o /tmp/espup https://github.com/esp-rs/espup/releases/download/v0.19.0/espup-x86_64-unknown-linux-gnu
+          curl -fsSL -o /tmp/ldproxy.zip https://github.com/esp-rs/embuild/releases/download/ldproxy-v0.3.2/ldproxy-x86_64-unknown-linux-gnu.zip
+          unzip -qo /tmp/ldproxy.zip -d ~/.cargo/bin
+          chmod +x /tmp/espup ~/.cargo/bin/ldproxy
+          /tmp/espup install --toolchain-version 1.97.0.0 --targets esp32s3 --export-file ~/export-esp.sh
+      # A checkout's files are all new, which would rebuild ESP-IDF. These are in the cache's key,
+      # so a cached build has the same ones.
+      - run: find sdkconfig.defaults partitions.csv components .cargo build.rs -type f -exec touch -d 2020-01-01 {} +
+      - run: make build

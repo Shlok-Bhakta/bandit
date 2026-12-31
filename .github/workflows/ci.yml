@@ -1,30 +1,45 @@
 name: CI
 on:
   push:
+    branches: [main]
   pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
+# Every job in parallel, all on Linux: a macOS runner can take minutes to get.
 jobs:
   swift:
-    runs-on: macos-15
+    runs-on: ubuntu-24.04   # has Swift installed
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: NeuralBandKit/.build
+          key: swift-${{ runner.os }}-${{ hashFiles('NeuralBandKit/**/*.swift') }}
+          restore-keys: swift-${{ runner.os }}-
       - name: NeuralBandKit tests
         run: cd NeuralBandKit && swift test
 
   rust:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        crate: [band-core, bandit-profiles, bandit-games, swipe, dongle-pack]
+    name: ${{ matrix.crate }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - name: band-core tests
-        run: cd firmware/band-core && cargo test -q
-      - name: bandit-profiles tests
-        run: cd firmware/bandit-profiles && cargo test -q
-      - name: dongle-pack builds
-        run: cd firmware/dongle-pack && cargo build -q
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: firmware/${{ matrix.crate }}
+      - run: cargo test -q
+        working-directory: firmware/${{ matrix.crate }}
 
   secrets:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - run: tools/check-secrets.sh

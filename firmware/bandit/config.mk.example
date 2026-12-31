@@ -7,3 +7,4 @@
 # REMOTE = kiwi                         # the dongle is plugged into this ssh host instead (make remote-setup)
 # REMOTE_PORT = /dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_<MAC>-if00   # which board there, with two plugged in
 # BUILD_HOST = crabcake                 # build on this ssh host instead (README: "Building on another machine")
+# RELEASE_HOST = kiwi                    # signs and serves releases (README: "Updates without a cable")

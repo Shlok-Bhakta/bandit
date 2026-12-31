@@ -124,9 +124,9 @@ no ACK arrives for 5 s, resend from the last ACK. The header is checked (signatu
 its 256 bytes arrive, before anything is written to flash. After DONE the dongle reboots into
 the new firmware, which reconnects to the host by itself; read `id` to confirm it changed.
 
-## Release index (Tailscale)
+## Release index
 
-`https://<your-mac>.<tailnet>.ts.net/dongle/latest.json` (`make serve` sets it up):
+`https://<release host>/dongle/latest.json` (published by `make release`):
 
 ```json
 {"version":"0.6.0","id":"3fa2c1d0","file":"bandit-3fa2c1d0.banditfw","size":1650000,

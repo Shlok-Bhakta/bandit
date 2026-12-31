@@ -1,4 +1,6 @@
+#if canImport(CryptoKit)
 import CryptoKit
+#endif
 import Foundation
 
 /// The ESP32 dongle's private control service ("Bandit"), sans-IO: status, commands,
